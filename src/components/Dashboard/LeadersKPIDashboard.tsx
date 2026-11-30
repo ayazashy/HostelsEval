@@ -90,8 +90,22 @@ export const LeadersKPIDashboard: React.FC<LeadersKPIDashboardProps> = ({
   const [sortBy, setSortBy] = useState<SortOption>('scan_desc');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [configVersion, setConfigVersion] = useState<number>(0);
 
-  const activeCategories = useMemo(() => loadActiveFacilityCategories(), []);
+  React.useEffect(() => {
+    const handleConfigChange = () => setConfigVersion((v) => v + 1);
+    window.addEventListener('hostels_structure_updated', handleConfigChange);
+    window.addEventListener('hostels-facilities-updated', handleConfigChange);
+    return () => {
+      window.removeEventListener('hostels_structure_updated', handleConfigChange);
+      window.removeEventListener('hostels-facilities-updated', handleConfigChange);
+    };
+  }, []);
+
+  const activeCategories = useMemo(
+    () => loadActiveFacilityCategories(),
+    [configVersion]
+  );
 
   // Extract available YYYY-MM months from evaluations & history for the month selector
   const availableMonths = useMemo(() => {
@@ -317,7 +331,7 @@ export const LeadersKPIDashboard: React.FC<LeadersKPIDashboardProps> = ({
         ratingTier,
       };
     });
-  }, [buildings, allEvaluations, activeCategories, periodMode, selectedMonth]);
+  }, [buildings, allEvaluations, activeCategories, periodMode, selectedMonth, configVersion]);
 
   // Aggregate Campus-Wide Leader KPIs
   const campusTotals = useMemo(() => {

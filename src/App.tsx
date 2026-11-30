@@ -33,7 +33,10 @@ import {
 import {
   fetchAllEvaluations,
   subscribeToBuildingEvaluations,
+  subscribeToGlobalSystemConfig,
+  pushLocalSystemConfigsToCloud,
 } from './services/firestoreService';
+import { getBuildingStructure } from './utils/buildingStructureStore';
 import { calculateWingHealth, evaluationHasLeak } from './utils/healthScore';
 
 function isViewAuthorized(
@@ -161,6 +164,7 @@ export function App() {
 
   useEffect(() => {
     loadAllEvaluations();
+    const unsubGlobalConfig = subscribeToGlobalSystemConfig();
 
     const handleResetEvent = (e: any) => {
       const bId = e?.detail?.buildingId;
@@ -176,9 +180,43 @@ export function App() {
       loadAllEvaluations();
     };
 
+    const handleFlagsUpdated = (e: any) => {
+      if (e?.detail && typeof e.detail === 'object') {
+        setFeatureFlags((prev) => ({ ...prev, ...e.detail }));
+      } else {
+        setFeatureFlags(getFeatureFlags());
+      }
+    };
+
+    const handleStructureUpdated = () => {
+      setBuildings((prev) =>
+        prev.map((b) => {
+          const struct = getBuildingStructure(b.id);
+          const uniqueWings = new Set<number>();
+          for (let f = 1; f <= (struct.floorsCount || 5); f++) {
+            for (const w of struct.floorTowers[f] || [1, 2, 3, 4]) {
+              uniqueWings.add(w);
+            }
+          }
+          return {
+            ...b,
+            floorsCount: struct.floorsCount || b.floorsCount || 5,
+            wingsCount: uniqueWings.size || 4,
+            structure: struct,
+          };
+        })
+      );
+    };
+
+    handleStructureUpdated();
     window.addEventListener('hostels_building_reset', handleResetEvent);
+    window.addEventListener('hostels_feature_flags_updated', handleFlagsUpdated);
+    window.addEventListener('hostels_structure_updated', handleStructureUpdated);
     return () => {
+      unsubGlobalConfig();
       window.removeEventListener('hostels_building_reset', handleResetEvent);
+      window.removeEventListener('hostels_feature_flags_updated', handleFlagsUpdated);
+      window.removeEventListener('hostels_structure_updated', handleStructureUpdated);
     };
   }, []);
 
@@ -211,6 +249,13 @@ export function App() {
   const updateBuildingsStats = (evals: FixtureEvaluation[]) => {
     setBuildings((prev) =>
       prev.map((b) => {
+        const struct = getBuildingStructure(b.id);
+        const uniqueWings = new Set<number>();
+        for (let f = 1; f <= (struct.floorsCount || 5); f++) {
+          for (const w of struct.floorTowers[f] || [1, 2, 3, 4]) {
+            uniqueWings.add(w);
+          }
+        }
         const bEvals = evals.filter((e) => e?.buildingId === b.id && !e.isDeleted);
         const health = calculateWingHealth(bEvals);
         const leaks = bEvals.filter((e) => e.status !== 'operational' && evaluationHasLeak(e)).length;
@@ -219,6 +264,9 @@ export function App() {
 
         return {
           ...b,
+          floorsCount: struct.floorsCount || b.floorsCount || 5,
+          wingsCount: uniqueWings.size || 4,
+          structure: struct,
           healthScore: health,
           status:
             health === null
@@ -246,6 +294,7 @@ export function App() {
     setMaintenanceAuth(null);
     setShowLoginModal(false);
     handleNavigate('admin_panel', true);
+    pushLocalSystemConfigsToCloud().catch(() => {});
     loadAllEvaluations();
   };
 
@@ -256,6 +305,7 @@ export function App() {
     setShowLoginModal(false);
     handleSelectBuilding(leaderAuth.buildingId);
     handleNavigate('leader_portal', true);
+    pushLocalSystemConfigsToCloud().catch(() => {});
     loadAllEvaluations();
   };
 

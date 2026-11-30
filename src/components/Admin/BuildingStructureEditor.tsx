@@ -3,7 +3,7 @@
 // يتيح للمشرف تعديل عدد الأدوار وعدد الأبراج المفعلة في كل دور لكل مبنى
 // ============================================================================
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { BUILDINGS_CONFIG } from '../../config/buildings';
 import {
   getBuildingStructure,
@@ -19,7 +19,7 @@ import {
   Layers,
   CheckSquare,
   Square,
-  AlertCircle,
+  Cloud,
 } from 'lucide-react';
 
 export const BuildingStructureEditor: React.FC = () => {
@@ -27,12 +27,24 @@ export const BuildingStructureEditor: React.FC = () => {
   const [structure, setStructure] = useState<BuildingStructure>(() =>
     getBuildingStructure('B14')
   );
-  const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'cloud_synced' | 'local_only'>(
+    'idle'
+  );
+
+  useEffect(() => {
+    const handleCloudUpdate = (e: any) => {
+      if (e?.detail?.fromCloud) {
+        setStructure(getBuildingStructure(selectedBuildingId));
+      }
+    };
+    window.addEventListener('hostels_structure_updated', handleCloudUpdate);
+    return () => window.removeEventListener('hostels_structure_updated', handleCloudUpdate);
+  }, [selectedBuildingId]);
 
   const handleSelectBuilding = (bId: string) => {
     setSelectedBuildingId(bId);
     setStructure(getBuildingStructure(bId));
-    setSaveSuccess(false);
+    setSaveStatus('idle');
   };
 
   const handleFloorsCountChange = (newCount: number) => {
@@ -48,7 +60,7 @@ export const BuildingStructureEditor: React.FC = () => {
       floorsCount: newCount,
       floorTowers: updatedTowers,
     });
-    setSaveSuccess(false);
+    setSaveStatus('idle');
   };
 
   const handleToggleTower = (floorNum: number, towerId: number) => {
@@ -57,7 +69,7 @@ export const BuildingStructureEditor: React.FC = () => {
 
     if (currentTowers.includes(towerId)) {
       if (currentTowers.length === 1) {
-        alert('يجب أن يحتوي كل دور على برج واحد نشط على الأقل');
+        alert('يجب أن يحتوي كل دور على جناح واحد نشط على الأقل');
         return;
       }
       nextTowers = currentTowers.filter((id) => id !== towerId);
@@ -72,25 +84,24 @@ export const BuildingStructureEditor: React.FC = () => {
         [floorNum]: nextTowers,
       },
     });
-    setSaveSuccess(false);
+    setSaveStatus('idle');
   };
 
-  const handleSave = () => {
-    saveBuildingStructure(selectedBuildingId, structure);
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3000);
+  const handleSave = async () => {
+    setSaveStatus('saving');
+    const res = await saveBuildingStructure(selectedBuildingId, structure, true);
+    setSaveStatus(res.cloudSynced ? 'cloud_synced' : 'local_only');
+    setTimeout(() => setSaveStatus('idle'), 3500);
   };
 
   const handleReset = () => {
-    if (confirm(`هل أنت متأكد من إعادة تعيين هيكلية المبنى ${selectedBuildingId} إلى الإعدادات القياسية؟`)) {
-      const def = resetBuildingStructure(selectedBuildingId);
+    if (confirm(`إعادة تعيين هيكلية المبنى ${selectedBuildingId} إلى الإعدادات الافتراضية؟`)) {
+      const def = resetBuildingStructure(selectedBuildingId, true);
       setStructure(def);
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 3000);
+      setSaveStatus('cloud_synced');
+      setTimeout(() => setSaveStatus('idle'), 3500);
     }
   };
-
-  const currentBuilding = BUILDINGS_CONFIG.find((b) => b.id === selectedBuildingId);
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex flex-col gap-6">
@@ -102,19 +113,25 @@ export const BuildingStructureEditor: React.FC = () => {
           </div>
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              تخصيص هيكل المباني (الأدوار والأبراج النشطة)
+              هيكل المباني (عدد الأدوار والأجنحة في كل دور)
             </h3>
             <p className="text-xs text-slate-500">
-              تحديد عدد الأدوار والأبراج في كل دور لكل مبنى (مثل حصر الدور الخامس على برجين فقط)
+              يُحفظ سحابياً في Firebase وينعكس مباشرة لدى جميع رواد المباني والأجهزة
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          {saveSuccess && (
+          {saveStatus === 'cloud_synced' && (
             <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 flex items-center gap-1.5 animate-in fade-in">
+              <Cloud className="w-4 h-4 text-emerald-600" />
+              <span>تم الحفظ والمزامنة سحابياً</span>
+            </span>
+          )}
+          {saveStatus === 'local_only' && (
+            <span className="text-xs font-bold text-amber-800 bg-amber-50 px-3 py-1.5 rounded-xl border border-amber-200 flex items-center gap-1.5 animate-in fade-in">
               <Check className="w-4 h-4" />
-              تم حفظ الهيكل المعماري
+              <span>حُفظ محلياً</span>
             </span>
           )}
 
@@ -129,10 +146,11 @@ export const BuildingStructureEditor: React.FC = () => {
 
           <button
             onClick={handleSave}
-            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
+            disabled={saveStatus === 'saving'}
+            className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
           >
             <Save className="w-4 h-4" />
-            <span>حفظ التعديلات</span>
+            <span>{saveStatus === 'saving' ? 'جاري الحفظ سحابياً...' : 'حفظ سحابياً'}</span>
           </button>
         </div>
       </div>
@@ -213,11 +231,11 @@ export const BuildingStructureEditor: React.FC = () => {
                     )}
                   </div>
                   <span className="text-xs font-mono font-bold text-slate-500">
-                    {activeTowers.length} أبراج نشطة
+                    {activeTowers.length} أجنحة نشطة
                   </span>
                 </div>
 
-                {/* 4 Towers Selector */}
+                {/* 4 Wings Selector */}
                 <div className="grid grid-cols-2 gap-2">
                   {[1, 2, 3, 4].map((towerId) => {
                     const isActive = activeTowers.includes(towerId);
@@ -238,7 +256,9 @@ export const BuildingStructureEditor: React.FC = () => {
                           ) : (
                             <Square className="w-4 h-4 text-slate-300 shrink-0" />
                           )}
-                          <span className="text-xs">برج {towerId}</span>
+                          <span className="text-xs">
+                            {floorNum === 1 && towerId === 4 ? 'شقة 1 و 2' : `جناح ${towerId}`}
+                          </span>
                         </div>
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200">
                           W{towerId}
@@ -250,17 +270,6 @@ export const BuildingStructureEditor: React.FC = () => {
               </div>
             );
           })}
-        </div>
-      </div>
-
-      {/* Helpful Hint */}
-      <div className="bg-blue-50 border border-blue-200 rounded-xl p-3.5 flex items-start gap-2.5 text-blue-900 text-xs">
-        <AlertCircle className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-        <div>
-          <p className="font-bold">ملاحظة هندسية:</p>
-          <p className="text-blue-800 mt-0.5">
-            أي تعديل في عدد الأدوار أو الأبراج ينعكس فورياً في استمارة الفحص الميداني لرواد المباني والمجسمات ثلاثية الأبعاد 3D للمبنى والحرم كاملاً.
-          </p>
         </div>
       </div>
     </div>

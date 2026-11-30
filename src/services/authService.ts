@@ -371,7 +371,7 @@ export function getActiveLeaderAuth(): BuildingLeaderAuth | null {
   return checkActiveLeaderAuth();
 }
 
-// 4. Feature Flags Management
+// 4. Feature Flags Management (Cloud-Synchronized across all devices)
 export function getFeatureFlags(): AdminFeatureFlags {
   try {
     const raw = localStorage.getItem(FEATURE_FLAGS_KEY);
@@ -381,9 +381,19 @@ export function getFeatureFlags(): AdminFeatureFlags {
   }
 }
 
-export function saveFeatureFlags(flags: AdminFeatureFlags): void {
+export function saveFeatureFlags(flags: AdminFeatureFlags, pushToCloud: boolean = true): void {
   try {
+    const nowIso = new Date().toISOString();
     localStorage.setItem(FEATURE_FLAGS_KEY, JSON.stringify(flags));
+    localStorage.setItem('hostels_feature_flags_updated_at', nowIso);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('hostels_feature_flags_updated', { detail: flags }));
+    }
+    if (pushToCloud) {
+      import('./firestoreService')
+        .then(({ saveFeatureFlagsToCloud }) => saveFeatureFlagsToCloud(flags))
+        .catch(() => {});
+    }
     logAuditEvent({
       actorName: 'المشرف العام (Admin)',
       actorRole: 'admin',
@@ -396,7 +406,7 @@ export function saveFeatureFlags(flags: AdminFeatureFlags): void {
   }
 }
 
-// 5. Immutable Audit Logs System
+// 5. Immutable Audit Logs System (Cloud-Synchronized across all devices)
 export function getAuditLogs(): AuditLogEntry[] {
   try {
     const raw = localStorage.getItem(AUDIT_LOGS_KEY);
@@ -406,7 +416,10 @@ export function getAuditLogs(): AuditLogEntry[] {
   }
 }
 
-export function logAuditEvent(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): void {
+export function logAuditEvent(
+  entry: Omit<AuditLogEntry, 'id' | 'timestamp'>,
+  pushToCloud: boolean = true
+): void {
   try {
     const logs = getAuditLogs();
     const newEntry: AuditLogEntry = {
@@ -418,6 +431,14 @@ export function logAuditEvent(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>): v
     // Keep last 150 log entries
     const capped = logs.slice(0, 150);
     localStorage.setItem(AUDIT_LOGS_KEY, JSON.stringify(capped));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('hostels_audit_logs_updated', { detail: capped }));
+    }
+    if (pushToCloud) {
+      import('./firestoreService')
+        .then(({ saveAuditLogsToCloud }) => saveAuditLogsToCloud(capped))
+        .catch(() => {});
+    }
   } catch (err) {
     console.warn('Failed to save audit log:', err);
   }

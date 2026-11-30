@@ -321,7 +321,15 @@ export const MaintenancePortal: React.FC<MaintenancePortalProps> = ({
 
   const effectiveTrack = isAdmin ? activeTrack : portalRole;
   const isCleaningMode = effectiveTrack === 'cleaning';
-  const categories = React.useMemo(() => loadActiveFacilityCategories(), []);
+  const [categories, setCategories] = useState(() => loadActiveFacilityCategories());
+
+  React.useEffect(() => {
+    const handleFacilitiesUpdate = () => {
+      setCategories(loadActiveFacilityCategories());
+    };
+    window.addEventListener('hostels-facilities-updated', handleFacilitiesUpdate);
+    return () => window.removeEventListener('hostels-facilities-updated', handleFacilitiesUpdate);
+  }, []);
 
   const getFixtureBilingualName = React.useCallback(
     (item: FixtureEvaluation): { ar: string; en: string; code: string } => {

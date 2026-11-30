@@ -20,6 +20,10 @@ import {
   FixtureEvaluation,
   EvaluationHistoryEntry,
   CampusMapConfig,
+  BuildingStructure,
+  FacilityCategoryConfig,
+  AdminFeatureFlags,
+  AuditLogEntry,
   FacilityHistoryEvent,
   FacilityMediaItem,
   FacilityMediaMeta,
@@ -2576,6 +2580,15 @@ export async function syncAllEvaluationsToFirestore(
         }
       }
 
+      // Also push any local system configurations (Building Structures, Custom Facilities, Feature Flags, Audit Logs) to Cloud
+      if (secretCode) {
+        try {
+          await pushLocalSystemConfigsToCloud();
+        } catch (cfgErr) {
+          console.warn('[HostelsEval] System config sync warning:', cfgErr);
+        }
+      }
+
       return {
         total: itemsToSync.length,
         synced,
@@ -2856,9 +2869,13 @@ export function resolveTimelineIssue(
     return;
   }
   const leaderAuth = checkActiveLeaderAuth();
+  const nowIso = new Date().toISOString();
 
   try {
     const current = getBuildingTimeline();
+    let targetFixtureId: string | undefined;
+    let targetBuildingId: string | undefined;
+
     const updated = current.map((item) => {
       if (item.id === historyId) {
         if (
@@ -2869,22 +2886,82 @@ export function resolveTimelineIssue(
         ) {
           return item;
         }
+        targetFixtureId = item.fixtureId;
+        targetBuildingId = item.buildingId;
         return {
           ...item,
           isResolved: true,
           resolutionNotes,
           resolvedBy,
-          resolvedAt: new Date().toISOString(),
+          resolvedAt: nowIso,
         };
       }
       return item;
     });
     localStorage.setItem(TIMELINE_STORAGE_KEY, JSON.stringify(updated));
 
+    // Also persist resolution to Cloud Firestore on the facility evaluation document!
+    const allCache = getLocalCache();
+    let targetEval = targetFixtureId ? allCache[targetFixtureId] : undefined;
+    if (!targetEval) {
+      targetEval = Object.values(allCache).find(
+        (ev) => Array.isArray(ev?.history) && ev.history.some((h) => h.id === historyId)
+      );
+    }
+
+    if (
+      targetEval &&
+      !(
+        role === 'leader' &&
+        leaderAuth &&
+        !checkIsAdminUnlocked() &&
+        targetEval.buildingId.toUpperCase() !== leaderAuth.buildingId.toUpperCase()
+      )
+    ) {
+      const updatedTicket: MaintenanceTicketInfo | undefined = targetEval.maintenanceTicket
+        ? {
+            ...targetEval.maintenanceTicket,
+            status: 'verified_closed',
+            closedAt: targetEval.maintenanceTicket.closedAt || nowIso,
+            closedBy: targetEval.maintenanceTicket.closedBy || resolvedBy,
+            closureNotes: resolutionNotes || targetEval.maintenanceTicket.closureNotes,
+            verifiedAt: nowIso,
+            verifiedBy: resolvedBy,
+          }
+        : undefined;
+
+      saveEvaluation(
+        {
+          ...targetEval,
+          status: 'operational',
+          defects: [],
+          rating: 5,
+          notes: resolutionNotes || targetEval.notes,
+          maintenanceTicket: updatedTicket,
+        },
+        {
+          action: 'leader_verified',
+          actorName: resolvedBy,
+          actorRole:
+            role === 'admin'
+              ? 'admin'
+              : role === 'cleaning'
+              ? 'cleaning'
+              : role === 'maintenance'
+              ? 'maintenance'
+              : 'leader',
+          notes: `تم توثيق إتمام الإصلاح: ${resolutionNotes}`,
+          media: [],
+        }
+      ).catch((err) => {
+        console.warn('[FirestoreService] Cloud timeline resolution sync warning:', err);
+      });
+    }
+
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('hostels_timeline_updated', {
-          detail: { historyId, isResolved: true },
+          detail: { historyId, fixtureId: targetFixtureId, buildingId: targetBuildingId, isResolved: true },
         })
       );
     }
@@ -3219,6 +3296,455 @@ export async function resetCampusMapInCloud(): Promise<CloudSaveResult> {
       cloudError: err?.message,
       code: err?.code,
     };
+  }
+}
+
+// ============================================================================
+// 12. Global System Cloud Configuration Synchronization (Firebase Firestore)
+// Drives Building Structures (Floors & Active Suites/Towers per Floor),
+// Custom Facility Templates, Feature Flags, and Audit Logs in Cloud Firestore!
+// ============================================================================
+export const GLOBAL_SYSTEM_CONFIG_DOC_ID = 'GLOBAL_SYSTEM_CONFIG';
+
+const LOCAL_STRUCTURES_KEY = 'hostels_building_structures';
+const LOCAL_STRUCTURES_TS_KEY = 'hostels_building_structures_updated_at';
+const LOCAL_FACILITIES_KEY = 'hostels_custom_facilities_config_v3';
+const LOCAL_FACILITIES_TS_KEY = 'hostels_custom_facilities_updated_at';
+const LOCAL_FLAGS_KEY = 'hostels_admin_feature_flags';
+const LOCAL_FLAGS_TS_KEY = 'hostels_feature_flags_updated_at';
+const LOCAL_AUDIT_LOGS_KEY = 'hostels_admin_audit_logs';
+
+let inMemorySystemConfigDoc: Record<string, any> = {};
+let isGlobalConfigListenerAttached = false;
+
+async function writeGlobalSystemConfigPatch(
+  patch: Record<string, any>
+): Promise<CloudSaveResult> {
+  const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
+  if (!secretCode) {
+    return {
+      success: false,
+      cloudSynced: false,
+      cloudError: 'Permission denied: secret code required for cloud config update',
+      code: 'permission-denied',
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const docRef = doc(db, EVALUATIONS_COLLECTION, GLOBAL_SYSTEM_CONFIG_DOC_ID);
+
+  try {
+    // Ensure we have latest baseline fields before writing a clean document (zero index bloat!)
+    if (Object.keys(inMemorySystemConfigDoc).length === 0) {
+      try {
+        const snap = await getDoc(docRef);
+        if (snap.exists()) {
+          inMemorySystemConfigDoc = snap.data() || {};
+        }
+      } catch {}
+    }
+
+    const nextDoc: Record<string, any> = stripUndefinedValues({
+      id: GLOBAL_SYSTEM_CONFIG_DOC_ID,
+      buildingId: 'CAMPUS_GLOBAL',
+      schemaVersion: 1,
+      buildingStructuresJson:
+        patch.buildingStructuresJson ?? inMemorySystemConfigDoc.buildingStructuresJson,
+      buildingStructuresUpdatedAt:
+        patch.buildingStructuresUpdatedAt ?? inMemorySystemConfigDoc.buildingStructuresUpdatedAt,
+      customFacilitiesJson:
+        patch.customFacilitiesJson ?? inMemorySystemConfigDoc.customFacilitiesJson,
+      customFacilitiesUpdatedAt:
+        patch.customFacilitiesUpdatedAt ?? inMemorySystemConfigDoc.customFacilitiesUpdatedAt,
+      featureFlagsJson:
+        patch.featureFlagsJson ?? inMemorySystemConfigDoc.featureFlagsJson,
+      featureFlagsUpdatedAt:
+        patch.featureFlagsUpdatedAt ?? inMemorySystemConfigDoc.featureFlagsUpdatedAt,
+      auditLogsJson:
+        patch.auditLogsJson ?? inMemorySystemConfigDoc.auditLogsJson,
+      auditLogsUpdatedAt:
+        patch.auditLogsUpdatedAt ?? inMemorySystemConfigDoc.auditLogsUpdatedAt,
+      secretCode,
+      updatedAt: nowIso,
+    });
+
+    inMemorySystemConfigDoc = nextDoc;
+    await setDoc(docRef, nextDoc);
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('hostels_cloud_sync_event', {
+          detail: { type: 'system_config_saved', success: true },
+        })
+      );
+    }
+
+    return { success: true, cloudSynced: true };
+  } catch (err: any) {
+    console.warn('[HostelsEval Firebase] Global system config save failed:', err);
+    return {
+      success: false,
+      cloudSynced: false,
+      cloudError: err?.message || 'Cloud config save failed',
+      code: err?.code,
+    };
+  }
+}
+
+/**
+ * Push all building structures (floors & active suites/wings per floor) to Cloud Firestore
+ */
+export async function saveBuildingStructuresToCloud(
+  structures: Record<string, BuildingStructure>
+): Promise<CloudSaveResult> {
+  const nowIso = new Date().toISOString();
+  try {
+    localStorage.setItem(LOCAL_STRUCTURES_TS_KEY, nowIso);
+  } catch {}
+  return writeGlobalSystemConfigPatch({
+    buildingStructuresJson: JSON.stringify(stripUndefinedValues(structures)),
+    buildingStructuresUpdatedAt: nowIso,
+  });
+}
+
+/**
+ * Push custom facility categories & templates to Cloud Firestore
+ */
+export async function saveCustomFacilitiesToCloud(
+  categories: FacilityCategoryConfig[]
+): Promise<CloudSaveResult> {
+  const nowIso = new Date().toISOString();
+  try {
+    localStorage.setItem(LOCAL_FACILITIES_TS_KEY, nowIso);
+  } catch {}
+  return writeGlobalSystemConfigPatch({
+    customFacilitiesJson: JSON.stringify(stripUndefinedValues(categories)),
+    customFacilitiesUpdatedAt: nowIso,
+  });
+}
+
+/**
+ * Push system feature flags to Cloud Firestore
+ */
+export async function saveFeatureFlagsToCloud(
+  flags: AdminFeatureFlags
+): Promise<CloudSaveResult> {
+  const nowIso = new Date().toISOString();
+  try {
+    localStorage.setItem(LOCAL_FLAGS_TS_KEY, nowIso);
+  } catch {}
+  return writeGlobalSystemConfigPatch({
+    featureFlagsJson: JSON.stringify(stripUndefinedValues(flags)),
+    featureFlagsUpdatedAt: nowIso,
+  });
+}
+
+/**
+ * Push audit logs to Cloud Firestore
+ */
+export async function saveAuditLogsToCloud(
+  logs: AuditLogEntry[]
+): Promise<CloudSaveResult> {
+  const nowIso = new Date().toISOString();
+  return writeGlobalSystemConfigPatch({
+    auditLogsJson: JSON.stringify(stripUndefinedValues(logs.slice(0, 100))),
+    auditLogsUpdatedAt: nowIso,
+  });
+}
+
+/**
+ * Helper to push any existing local browser configurations to Cloud Firestore
+ * (Automatically migrates local Admin customizations such as building suite structures to Cloud!)
+ */
+export async function pushLocalSystemConfigsToCloud(): Promise<void> {
+  const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
+  if (!secretCode) return;
+
+  const nowIso = new Date().toISOString();
+  const patch: Record<string, any> = {};
+
+  try {
+    const rawStructs = localStorage.getItem(LOCAL_STRUCTURES_KEY);
+    if (rawStructs && rawStructs.trim().startsWith('{')) {
+      const parsed = JSON.parse(rawStructs);
+      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+        patch.buildingStructuresJson = JSON.stringify(stripUndefinedValues(parsed));
+        patch.buildingStructuresUpdatedAt =
+          localStorage.getItem(LOCAL_STRUCTURES_TS_KEY) || nowIso;
+      }
+    }
+  } catch {}
+
+  try {
+    const rawFacs = localStorage.getItem(LOCAL_FACILITIES_KEY);
+    if (rawFacs && rawFacs.trim().startsWith('[')) {
+      const parsed = JSON.parse(rawFacs);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        patch.customFacilitiesJson = JSON.stringify(stripUndefinedValues(parsed));
+        patch.customFacilitiesUpdatedAt =
+          localStorage.getItem(LOCAL_FACILITIES_TS_KEY) || nowIso;
+      }
+    }
+  } catch {}
+
+  try {
+    const rawFlags = localStorage.getItem(LOCAL_FLAGS_KEY);
+    if (rawFlags && rawFlags.trim().startsWith('{')) {
+      const parsed = JSON.parse(rawFlags);
+      if (parsed && typeof parsed === 'object') {
+        patch.featureFlagsJson = JSON.stringify(stripUndefinedValues(parsed));
+        patch.featureFlagsUpdatedAt =
+          localStorage.getItem(LOCAL_FLAGS_TS_KEY) || nowIso;
+      }
+    }
+  } catch {}
+
+  try {
+    const rawLogs = localStorage.getItem(LOCAL_AUDIT_LOGS_KEY);
+    if (rawLogs && rawLogs.trim().startsWith('[')) {
+      const parsed = JSON.parse(rawLogs);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        patch.auditLogsJson = JSON.stringify(stripUndefinedValues(parsed.slice(0, 100)));
+        patch.auditLogsUpdatedAt = nowIso;
+      }
+    }
+  } catch {}
+
+  if (Object.keys(patch).length > 0) {
+    await writeGlobalSystemConfigPatch(patch);
+  }
+}
+
+/**
+ * Real-time subscription to `/evaluations/GLOBAL_SYSTEM_CONFIG`.
+ * Ensures every device (Public, Leader, Maintenance, Cleaning, KPI Viewer, Admin)
+ * immediately receives live updates when the Admin modifies:
+ * - Building structures (floors count & active suites/wings per floor)
+ * - Custom facility categories & templates
+ * - System feature flags
+ * - Audit logs
+ * Also auto-migrates existing local Admin configurations to Cloud Firestore if cloud config is empty or older!
+ */
+export function subscribeToGlobalSystemConfig(): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  // Listen for local custom facility saves so facilityTemplates.ts doesn't need a circular import
+  const handleLocalFacilitiesSaved = (e: any) => {
+    const categories = e?.detail;
+    if (Array.isArray(categories) && categories.length > 0) {
+      saveCustomFacilitiesToCloud(categories).catch(() => {});
+    }
+  };
+
+  if (!isGlobalConfigListenerAttached) {
+    window.addEventListener('hostels_facilities_local_save', handleLocalFacilitiesSaved);
+    isGlobalConfigListenerAttached = true;
+  }
+
+  try {
+    const docRef = doc(db, EVALUATIONS_COLLECTION, GLOBAL_SYSTEM_CONFIG_DOC_ID);
+    const unsubscribe = onSnapshot(
+      docRef,
+      (docSnap) => {
+        const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
+        if (!docSnap.exists()) {
+          // Document doesn't exist in cloud yet -> if caller is authenticated (e.g. Admin), push local configs to cloud!
+          if (secretCode) {
+            pushLocalSystemConfigsToCloud().catch(() => {});
+          }
+          return;
+        }
+
+        const data = docSnap.data() || {};
+        inMemorySystemConfigDoc = data;
+        let needsCloudPushBack = false;
+        const pushBackPatch: Record<string, any> = {};
+        const nowIso = new Date().toISOString();
+
+        // 1. Sync Building Structures (per-building timestamp-aware merge!)
+        try {
+          const rawLocalStructs = localStorage.getItem(LOCAL_STRUCTURES_KEY);
+          const localStructs: Record<string, BuildingStructure> = rawLocalStructs
+            ? JSON.parse(rawLocalStructs)
+            : {};
+          const cloudStructs: Record<string, BuildingStructure> =
+            typeof data.buildingStructuresJson === 'string'
+              ? JSON.parse(data.buildingStructuresJson)
+              : {};
+
+          const mergedStructs: Record<string, BuildingStructure> = { ...localStructs };
+          let localChanged = false;
+          let localHasNewerOrMissingInCloud = false;
+
+          const allBIds = new Set([
+            ...Object.keys(localStructs),
+            ...Object.keys(cloudStructs),
+          ]);
+
+          for (const bId of allBIds) {
+            const lItem = localStructs[bId];
+            const cItem = cloudStructs[bId];
+            if (cItem && !lItem) {
+              mergedStructs[bId] = cItem;
+              localChanged = true;
+            } else if (lItem && !cItem) {
+              mergedStructs[bId] = lItem;
+              localHasNewerOrMissingInCloud = true;
+            } else if (lItem && cItem) {
+              const lTime = lItem.updatedAt ? Date.parse(lItem.updatedAt) : 0;
+              const cTime = cItem.updatedAt ? Date.parse(cItem.updatedAt) : 0;
+              if (cTime >= lTime) {
+                if (JSON.stringify(lItem) !== JSON.stringify(cItem)) {
+                  mergedStructs[bId] = cItem;
+                  localChanged = true;
+                }
+              } else {
+                mergedStructs[bId] = lItem;
+                localHasNewerOrMissingInCloud = true;
+              }
+            }
+          }
+
+          if (localChanged) {
+            localStorage.setItem(LOCAL_STRUCTURES_KEY, JSON.stringify(mergedStructs));
+            if (data.buildingStructuresUpdatedAt) {
+              localStorage.setItem(LOCAL_STRUCTURES_TS_KEY, data.buildingStructuresUpdatedAt);
+            }
+            window.dispatchEvent(
+              new CustomEvent('hostels_structure_updated', {
+                detail: { buildingId: 'ALL', fromCloud: true },
+              })
+            );
+          }
+
+          if (localHasNewerOrMissingInCloud && secretCode) {
+            needsCloudPushBack = true;
+            pushBackPatch.buildingStructuresJson = JSON.stringify(
+              stripUndefinedValues(mergedStructs)
+            );
+            pushBackPatch.buildingStructuresUpdatedAt = nowIso;
+          }
+        } catch (structErr) {
+          console.warn('[GlobalSystemConfig] Building structures sync warning:', structErr);
+        }
+
+        // 2. Sync Custom Facilities & Categories
+        try {
+          const localFacsRaw = localStorage.getItem(LOCAL_FACILITIES_KEY);
+          const localFacsTs = Date.parse(localStorage.getItem(LOCAL_FACILITIES_TS_KEY) || '') || 0;
+          const cloudFacsTs = Date.parse(data.customFacilitiesUpdatedAt || '') || 0;
+
+          if (typeof data.customFacilitiesJson === 'string') {
+            if (!localFacsRaw || cloudFacsTs >= localFacsTs) {
+              if (localFacsRaw !== data.customFacilitiesJson) {
+                const parsedFacs = JSON.parse(data.customFacilitiesJson);
+                if (Array.isArray(parsedFacs) && parsedFacs.length > 0) {
+                  localStorage.setItem(LOCAL_FACILITIES_KEY, data.customFacilitiesJson);
+                  if (data.customFacilitiesUpdatedAt) {
+                    localStorage.setItem(LOCAL_FACILITIES_TS_KEY, data.customFacilitiesUpdatedAt);
+                  }
+                  window.dispatchEvent(
+                    new CustomEvent('hostels-facilities-updated', { detail: parsedFacs })
+                  );
+                }
+              }
+            } else if (localFacsRaw && localFacsTs > cloudFacsTs && secretCode) {
+              needsCloudPushBack = true;
+              pushBackPatch.customFacilitiesJson = localFacsRaw;
+              pushBackPatch.customFacilitiesUpdatedAt =
+                localStorage.getItem(LOCAL_FACILITIES_TS_KEY) || nowIso;
+            }
+          } else if (localFacsRaw && secretCode) {
+            needsCloudPushBack = true;
+            pushBackPatch.customFacilitiesJson = localFacsRaw;
+            pushBackPatch.customFacilitiesUpdatedAt =
+              localStorage.getItem(LOCAL_FACILITIES_TS_KEY) || nowIso;
+          }
+        } catch (facErr) {
+          console.warn('[GlobalSystemConfig] Custom facilities sync warning:', facErr);
+        }
+
+        // 3. Sync Feature Flags
+        try {
+          const localFlagsRaw = localStorage.getItem(LOCAL_FLAGS_KEY);
+          const localFlagsTs = Date.parse(localStorage.getItem(LOCAL_FLAGS_TS_KEY) || '') || 0;
+          const cloudFlagsTs = Date.parse(data.featureFlagsUpdatedAt || '') || 0;
+
+          if (typeof data.featureFlagsJson === 'string') {
+            if (!localFlagsRaw || cloudFlagsTs >= localFlagsTs) {
+              if (localFlagsRaw !== data.featureFlagsJson) {
+                const parsedFlags = JSON.parse(data.featureFlagsJson);
+                if (parsedFlags && typeof parsedFlags === 'object') {
+                  localStorage.setItem(LOCAL_FLAGS_KEY, data.featureFlagsJson);
+                  if (data.featureFlagsUpdatedAt) {
+                    localStorage.setItem(LOCAL_FLAGS_TS_KEY, data.featureFlagsUpdatedAt);
+                  }
+                  window.dispatchEvent(
+                    new CustomEvent('hostels_feature_flags_updated', { detail: parsedFlags })
+                  );
+                }
+              }
+            } else if (localFlagsRaw && localFlagsTs > cloudFlagsTs && checkIsAdminUnlocked()) {
+              needsCloudPushBack = true;
+              pushBackPatch.featureFlagsJson = localFlagsRaw;
+              pushBackPatch.featureFlagsUpdatedAt =
+                localStorage.getItem(LOCAL_FLAGS_TS_KEY) || nowIso;
+            }
+          } else if (localFlagsRaw && checkIsAdminUnlocked()) {
+            needsCloudPushBack = true;
+            pushBackPatch.featureFlagsJson = localFlagsRaw;
+            pushBackPatch.featureFlagsUpdatedAt =
+              localStorage.getItem(LOCAL_FLAGS_TS_KEY) || nowIso;
+          }
+        } catch (flagErr) {
+          console.warn('[GlobalSystemConfig] Feature flags sync warning:', flagErr);
+        }
+
+        // 4. Sync Audit Logs
+        try {
+          if (typeof data.auditLogsJson === 'string') {
+            const cloudLogs: AuditLogEntry[] = JSON.parse(data.auditLogsJson);
+            const rawLocalLogs = localStorage.getItem(LOCAL_AUDIT_LOGS_KEY);
+            const localLogs: AuditLogEntry[] = rawLocalLogs ? JSON.parse(rawLocalLogs) : [];
+            if (Array.isArray(cloudLogs)) {
+              const byId = new Map<string, AuditLogEntry>();
+              for (const l of localLogs) {
+                if (l && l.id) byId.set(l.id, l);
+              }
+              let addedFromCloud = false;
+              for (const c of cloudLogs) {
+                if (c && c.id && !byId.has(c.id)) {
+                  byId.set(c.id, c);
+                  addedFromCloud = true;
+                }
+              }
+              if (addedFromCloud) {
+                const mergedLogs = Array.from(byId.values())
+                  .sort((a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || ''))
+                  .slice(0, 150);
+                localStorage.setItem(LOCAL_AUDIT_LOGS_KEY, JSON.stringify(mergedLogs));
+                window.dispatchEvent(
+                  new CustomEvent('hostels_audit_logs_updated', { detail: mergedLogs })
+                );
+              }
+            }
+          }
+        } catch {}
+
+        if (needsCloudPushBack && secretCode) {
+          writeGlobalSystemConfigPatch(pushBackPatch).catch(() => {});
+        }
+      },
+      (err) => {
+        console.warn('[GlobalSystemConfig] Subscription warning:', err);
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  } catch {
+    return () => {};
   }
 }
 

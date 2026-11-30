@@ -8,6 +8,8 @@ import {
   saveCampusMapToCloud,
   fetchCampusMapFromCloud,
   resetCampusMapInCloud,
+  saveBuildingStructuresToCloud,
+  CloudSaveResult,
 } from '../services/firestoreService';
 
 const STRUCTURES_STORAGE_KEY = 'hostels_building_structures';
@@ -30,7 +32,7 @@ export function getDefaultBuildingStructure(buildingId: string): BuildingStructu
       4: [1, 2, 3, 4],
       5: [1, 2], // 5th floor in student housing typically has fewer towers
     },
-    updatedAt: new Date().toISOString(),
+    updatedAt: '2026-01-01T00:00:00.000Z',
   };
 }
 
@@ -61,25 +63,28 @@ export function getBuildingStructure(buildingId: string): BuildingStructure {
 }
 
 /**
- * Save / Update structure for a specific building
+ * Save / Update structure for a specific building and synchronize immediately with Firebase Cloud Firestore
  */
-export function saveBuildingStructure(
+export async function saveBuildingStructure(
   buildingIdOrStructure: string | BuildingStructure,
-  maybeStructure?: BuildingStructure
-): void {
+  maybeStructure?: BuildingStructure,
+  pushToCloud: boolean = true
+): Promise<CloudSaveResult> {
   try {
     const struct: BuildingStructure =
       typeof buildingIdOrStructure === 'string'
         ? { ...maybeStructure!, buildingId: buildingIdOrStructure.toUpperCase() }
         : buildingIdOrStructure;
 
+    const nowIso = new Date().toISOString();
     const all = loadAllBuildingStructures();
     all[struct.buildingId.toUpperCase()] = {
       ...struct,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
     try {
       localStorage.setItem(STRUCTURES_STORAGE_KEY, JSON.stringify(all));
+      localStorage.setItem('hostels_building_structures_updated_at', nowIso);
       localStorage.setItem('hostels_structure_version', Date.now().toString());
     } catch (e) {
       console.warn('[StructureStore] Failed writing to localStorage:', e);
@@ -87,20 +92,36 @@ export function saveBuildingStructure(
 
     window.dispatchEvent(
       new CustomEvent('hostels_structure_updated', {
-        detail: { buildingId: struct.buildingId },
+        detail: { buildingId: struct.buildingId, fromCloud: false },
       })
     );
-  } catch (err) {
+
+    if (pushToCloud) {
+      return await saveBuildingStructuresToCloud(all);
+    }
+    return { success: true, cloudSynced: false };
+  } catch (err: any) {
     console.error('[StructureStore] Failed to save building structure:', err);
+    return {
+      success: false,
+      cloudSynced: false,
+      cloudError: err?.message,
+    };
   }
 }
 
 /**
- * Reset building structure back to default
+ * Reset building structure back to default and synchronize with Firebase Cloud Firestore
  */
-export function resetBuildingStructure(buildingId: string): BuildingStructure {
-  const def = getDefaultBuildingStructure(buildingId);
-  saveBuildingStructure(def);
+export function resetBuildingStructure(
+  buildingId: string,
+  pushToCloud: boolean = true
+): BuildingStructure {
+  const def: BuildingStructure = {
+    ...getDefaultBuildingStructure(buildingId),
+    updatedAt: new Date().toISOString(),
+  };
+  saveBuildingStructure(def, undefined, pushToCloud).catch(() => {});
   return def;
 }
 

@@ -66,9 +66,29 @@ export const BuildingDetail: React.FC<BuildingDetailProps> = ({
   } | null>(null);
   const [loadedThumbs, setLoadedThumbs] = useState<Record<string, MediaGalleryEntry[]>>({});
   const [loadingPhotoId, setLoadingPhotoId] = useState<string | null>(null);
+  const [structureVersion, setStructureVersion] = useState<number>(0);
 
-  const structure = getBuildingStructure(building.id);
+  React.useEffect(() => {
+    const handleStructUpdate = () => setStructureVersion((v) => v + 1);
+    window.addEventListener('hostels_structure_updated', handleStructUpdate);
+    return () => window.removeEventListener('hostels_structure_updated', handleStructUpdate);
+  }, []);
+
+  const structure = React.useMemo(
+    () => getBuildingStructure(building.id),
+    [building.id, structureVersion]
+  );
   const floorsCount = structure.floorsCount || building.floorsCount || 5;
+  const activeWingIds = React.useMemo(() => {
+    const set = new Set<number>();
+    for (let f = 1; f <= floorsCount; f++) {
+      for (const w of structure.floorTowers[f] || [1, 2, 3, 4]) {
+        set.add(w);
+      }
+    }
+    const arr = Array.from(set).sort((a, b) => a - b);
+    return arr.length > 0 ? arr : [1, 2, 3, 4];
+  }, [structure, floorsCount]);
 
   const handleSelectSector = (wingId: number, floor: number) => {
     setSelectedWing(wingId);
@@ -146,8 +166,10 @@ export const BuildingDetail: React.FC<BuildingDetailProps> = ({
     }
   };
 
-  const wingsSummary = [1, 2, 3, 4].map((wId) => {
-    const wEvals = evaluations.filter((e) => e.wingId === wId);
+  const wingsSummary = activeWingIds.map((wId) => {
+    const wEvals = evaluations.filter((e) =>
+      wId === 4 ? e.wingId === 4 || e.wingId === 41 || e.wingId === 42 : e.wingId === wId
+    );
     return summarizeWing(wId, WING_NAMES_AR[wId], wEvals);
   });
 
@@ -171,7 +193,7 @@ export const BuildingDetail: React.FC<BuildingDetailProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              4 أجنحة • {building.floorsCount} أدوار
+              {activeWingIds.length} أجنحة • {floorsCount} أدوار
             </p>
           </div>
         </div>

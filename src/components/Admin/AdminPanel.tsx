@@ -246,6 +246,17 @@ service cloud.firestore {
   const [isAddingFixture, setIsAddingFixture] = useState(false);
   const [isAddingCategory, setIsAddingCategory] = useState(false);
 
+  React.useEffect(() => {
+    const handleFacilitiesUpdate = () => setCategories(loadActiveFacilityCategories());
+    const handleLogsUpdate = () => setLogs(getAuditLogs());
+    window.addEventListener('hostels-facilities-updated', handleFacilitiesUpdate);
+    window.addEventListener('hostels_audit_logs_updated', handleLogsUpdate);
+    return () => {
+      window.removeEventListener('hostels-facilities-updated', handleFacilitiesUpdate);
+      window.removeEventListener('hostels_audit_logs_updated', handleLogsUpdate);
+    };
+  }, []);
+
   // New Category Form States
   const [newCategoryName, setNewCategoryName] = useState('');
   const [newCategoryCode, setNewCategoryCode] = useState('');

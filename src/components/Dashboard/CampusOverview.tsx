@@ -457,7 +457,7 @@ export const CampusOverview: React.FC<CampusOverviewProps> = ({
                         </span>
                       </div>
                       <span className="text-[11px] text-slate-500 mt-0.5 block">
-                        {building.floorsCount || 5} أدوار • 4 أجنحة
+                        {building.floorsCount || 5} أدوار • {building.wingsCount || 4} أجنحة
                       </span>
                     </div>
                   </div>

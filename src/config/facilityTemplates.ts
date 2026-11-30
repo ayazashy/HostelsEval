@@ -47,9 +47,10 @@ export function getZoneNameEn(wingId: number): string {
 }
 
 /**
- * Returns the ordered zone IDs available on a given floor.
- * Rule: On Floor 1 (Ground Floor), Wing 4 does NOT exist; instead there are Apartment 1 (41) and Apartment 2 (42),
- * plus Supervision Office (5), Corridors/Stairs/Elevators (6), and Roof/Exterior (7).
+ * Returns the ordered zone IDs available on a given floor, strictly respecting the active
+ * wings/suites (`baseTowers`) configured for that floor in the building's architecture.
+ * Rule: On Floor 1 (Ground Floor), if Wing 4 (`4`) is enabled in `baseTowers`, it maps to Apartment 1 (41) and Apartment 2 (42).
+ * If Wing 4 is disabled in `baseTowers` on Floor 1, Apartments 1 & 2 are NOT included.
  */
 export function getZonesForFloor(floor: number, baseTowers: number[] = [1, 2, 3, 4]): number[] {
   const zones: number[] = [];
@@ -59,9 +60,6 @@ export function getZonesForFloor(floor: number, baseTowers: number[] = [1, 2, 3,
     } else {
       zones.push(t);
     }
-  }
-  if (floor === 1 && !zones.includes(41)) {
-    zones.push(41, 42);
   }
   if (floor === 1) {
     zones.push(5); // مكتب الإشراف بالدور الأرضي
@@ -1907,11 +1905,19 @@ export function loadActiveFacilityCategories(): FacilityCategoryConfig[] {
   return ALL_FACILITY_CATEGORIES;
 }
 
-export function saveActiveFacilityCategories(categories: FacilityCategoryConfig[]): void {
+export function saveActiveFacilityCategories(
+  categories: FacilityCategoryConfig[],
+  pushToCloud: boolean = true
+): void {
   try {
+    const nowIso = new Date().toISOString();
     localStorage.setItem(CUSTOM_FACILITIES_KEY, JSON.stringify(categories));
+    localStorage.setItem('hostels_custom_facilities_updated_at', nowIso);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('hostels-facilities-updated', { detail: categories }));
+      if (pushToCloud) {
+        window.dispatchEvent(new CustomEvent('hostels_facilities_local_save', { detail: categories }));
+      }
     }
   } catch (err) {
     console.warn('Failed to save custom facilities to storage:', err);
