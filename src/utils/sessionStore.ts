@@ -179,3 +179,27 @@ export function isCallerAuthenticated(): boolean {
   const role = getActiveCallerRole();
   return role === 'admin' || role === 'leader' || role === 'maintenance' || role === 'cleaning';
 }
+
+export const LEADER_AUTO_DOWNLOAD_IMAGES_KEY = 'hostels_leader_auto_download_images';
+
+export function getLeaderAutoDownloadImages(): boolean {
+  try {
+    return localStorage.getItem(LEADER_AUTO_DOWNLOAD_IMAGES_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setLeaderAutoDownloadImages(enabled: boolean): void {
+  try {
+    localStorage.setItem(LEADER_AUTO_DOWNLOAD_IMAGES_KEY, enabled ? 'true' : 'false');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('hostels_auto_download_images_changed', { detail: enabled })
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+

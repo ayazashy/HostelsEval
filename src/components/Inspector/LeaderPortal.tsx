@@ -68,6 +68,7 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
   const currentBuilding = buildings.find((b) => b.id === activeBuildingId) || buildings[0];
 
   const [portalTab, setPortalTab] = useState<'form' | 'timeline'>('form');
+  const [showPendingConfirmTab, setShowPendingConfirmTab] = useState<boolean>(false);
   const [selectedFloor, setSelectedFloor] = useState<number>(() => initialFloor || 1);
   const [selectedWing, setSelectedWing] = useState<number>(() => initialWingId || 1);
   const [selectedCategoryCode, setSelectedCategoryCode] = useState<string>('BTH');
@@ -83,8 +84,48 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
   const [applyToAllWings, setApplyToAllWings] = useState<boolean>(true);
   const [newCatNameAr, setNewCatNameAr] = useState<string>('');
 
-  // Mandatory Evaluation Gate Modal State
-  const [showGateModal, setShowGateModal] = useState<boolean>(true);
+  // Mandatory Evaluation Gate Modal State (Do not pop up randomly; let leader choose!)
+  const [showGateModal, setShowGateModal] = useState<boolean>(false);
+  const [selectedGateTicketId, setSelectedGateTicketId] = useState<string | undefined>(undefined);
+  const [expandedHistoryTicketIds, setExpandedHistoryTicketIds] = useState<Record<string, boolean>>({});
+  const [autoDownloadImages, setAutoDownloadImages] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hostels_leader_auto_download_images') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  React.useEffect(() => {
+    const syncAutoDownload = (e: Event) => {
+      const customEv = e as CustomEvent<boolean>;
+      if (typeof customEv.detail === 'boolean') {
+        setAutoDownloadImages(customEv.detail);
+      } else {
+        try {
+          setAutoDownloadImages(
+            localStorage.getItem('hostels_leader_auto_download_images') === 'true'
+          );
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('hostels_auto_download_images_changed', syncAutoDownload);
+    return () => window.removeEventListener('hostels_auto_download_images_changed', syncAutoDownload);
+  }, []);
+
+  const handleToggleLeaderAutoDownload = (checked: boolean) => {
+    setAutoDownloadImages(checked);
+    try {
+      localStorage.setItem('hostels_leader_auto_download_images', checked ? 'true' : 'false');
+      window.dispatchEvent(
+        new CustomEvent('hostels_auto_download_images_changed', { detail: checked })
+      );
+    } catch {
+      // ignore
+    }
+  };
 
   const [structureVersion, setStructureVersion] = useState<number>(0);
 
@@ -161,17 +202,46 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
     };
   }, []);
 
-  // Pending Evaluation Tickets for this Building (Mandatory Gate)
+  // Pending Evaluation Tickets for this Building (Mandatory Gate - Sorted Deterministically by Floor, Wing, Fixture)
   const pendingEvaluationTickets = React.useMemo(() => {
-    return evaluations.filter(
-      (e) =>
-        e.buildingId === currentBuilding.id &&
-        !e.isDeleted &&
-        e.maintenanceTicket?.status === 'pending_evaluation'
-    );
+    return evaluations
+      .filter(
+        (e) =>
+          e.buildingId === currentBuilding.id &&
+          !e.isDeleted &&
+          e.maintenanceTicket?.status === 'pending_evaluation'
+      )
+      .sort(
+        (a, b) =>
+          a.floor - b.floor ||
+          a.wingId - b.wingId ||
+          (a.fixtureIndex || 0) - (b.fixtureIndex || 0)
+      );
   }, [evaluations, currentBuilding.id]);
 
   const isLockedByGate = !isReadOnly && pendingEvaluationTickets.length > 0;
+
+  const resolvePortalFixtureNameAr = (item: (typeof evaluations)[number]): string => {
+    if (item.fixtureNameAr && item.fixtureNameAr.trim()) return item.fixtureNameAr.trim();
+    for (const cat of categories) {
+      const templates = Object.values(cat.wingTemplates || {}).flat();
+      const found = templates.find((i) => i.typeCode === item.fixtureTypeCode);
+      if (found) return found.nameAr;
+    }
+    return item.fixtureTypeCode || 'مرفق';
+  };
+
+  const formatPortalTimestamp = (ts?: string | number): string => {
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return String(ts);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${yyyy}/${mm}/${dd} - ${hh}:${min}`;
+  };
 
   // Categories available in the selected zone (e.g. Roof/Corridors only show ZNE & CLN)
   const availableCategoriesForZone = React.useMemo(() => {
@@ -303,19 +373,252 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
                 <span>بلاغات مغلقة بانتظار التقييم ({pendingEvaluationTickets.length})</span>
               </h3>
               <p className="text-xs text-purple-100 mt-0.5 leading-relaxed">
-                يلزم معاينة الإصلاح وتقييم الخدمة لفتح بلاغات جديدة.
+                اختر البلاغ المراد معاينته واعتماده من قائمة البلاغات أدناه أو افتح نافذة التقييم.
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowGateModal(true)}
-            className="w-full sm:w-auto px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-black transition shrink-0 flex items-center justify-center gap-1.5 shadow-sm"
-          >
-            <Star className="w-4 h-4 fill-slate-950" />
-            <span>تقييم البلاغات</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setShowPendingConfirmTab((prev) => !prev)}
+              className="flex-1 sm:flex-initial px-3.5 py-2.5 bg-white/15 hover:bg-white/25 text-white border border-white/30 rounded-xl text-xs font-bold transition shrink-0 flex items-center justify-center gap-1.5"
+            >
+              <ClipboardList className="w-4 h-4" />
+              <span>
+                {showPendingConfirmTab
+                  ? 'إخفاء قائمة الاعتماد'
+                  : `اختيار البلاغ للاعتماد (${pendingEvaluationTickets.length})`}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedGateTicketId(
+                  selectedGateTicketId || pendingEvaluationTickets[0]?.id
+                );
+                setShowGateModal(true);
+              }}
+              className="flex-1 sm:flex-initial px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-xl text-xs font-black transition shrink-0 flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <Star className="w-4 h-4 fill-slate-950" />
+              <span>تقييم البلاغات</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pending Confirmation Tab View ("بانتظار الاعتماد") */}
+      {showPendingConfirmTab && (
+        <div className="bg-white border-2 border-purple-200 rounded-2xl p-4 shadow-sm flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-purple-100 text-purple-700 flex items-center justify-center font-black text-xs">
+                {pendingEvaluationTickets.length}
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-slate-900">
+                  بلاغات بانتظار الاعتماد والتقييم ({pendingEvaluationTickets.length})
+                </h3>
+                <p className="text-[11px] text-slate-500 font-bold">
+                  مرتبة حسب الدور والجناح ورقم المرفق — يمكنك استعراض سجل المحادثة واختيار البلاغ لاعتماده
+                </p>
+              </div>
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-300 text-xs font-bold text-slate-800 cursor-pointer select-none hover:border-blue-400 transition">
+              <input
+                type="checkbox"
+                checked={autoDownloadImages}
+                onChange={(e) => handleToggleLeaderAutoDownload(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-blue-600 cursor-pointer"
+              />
+              <span>تحميل الصور تلقائياً</span>
+            </label>
+          </div>
+
+          {pendingEvaluationTickets.length === 0 ? (
+            <div className="py-6 text-center text-xs font-bold text-slate-500">
+              لا توجد بلاغات بانتظار الاعتماد حالياً في هذا المبنى.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {pendingEvaluationTickets.map((item, idx) => {
+                const facName = resolvePortalFixtureNameAr(item);
+                const zoneLabel = item.wingId >= 100 ? `غرفة ${item.wingId}` : `جناح ${item.wingId}`;
+                const isHistoryOpen = !!expandedHistoryTicketIds[item.id];
+                const rawHistory = Array.isArray(item.history) ? [...item.history] : [];
+                if (
+                  !rawHistory.some((h) => h.action === 'inspection') &&
+                  (item.notes || (item.defects && item.defects.length > 0))
+                ) {
+                  rawHistory.unshift({
+                    id: `init_${item.id}`,
+                    timestamp: item.updatedAt || new Date().toISOString(),
+                    actorName: item.inspectorName || 'قائد المبنى',
+                    actorRole: 'leader',
+                    action: 'inspection',
+                    status: item.status,
+                    notes: item.notes || 'بلاغ فحص مرفق',
+                    defects: item.defects,
+                  });
+                }
+                if (item.maintenanceTicket?.closedAt) {
+                  const closureNote = item.maintenanceTicket.closureNotes;
+                  if (
+                    !rawHistory.some(
+                      (h) =>
+                        h.action === 'maintenance_closed' ||
+                        (closureNote && h.notes?.includes(closureNote))
+                    )
+                  ) {
+                    rawHistory.push({
+                      id: `closed_${item.id}`,
+                      timestamp: item.maintenanceTicket.closedAt,
+                      actorName: item.maintenanceTicket.closedBy || 'فريق الصيانة / النظافة',
+                      actorRole:
+                        item.maintenanceTicket.department === 'cleaning'
+                          ? 'cleaning'
+                          : 'maintenance',
+                      action: 'maintenance_closed',
+                      status: item.status,
+                      notes: closureNote
+                        ? `إفادة الإنجاز: ${closureNote}`
+                        : 'تم إغلاق البلاغ وإرساله لاعتماد القائد',
+                    });
+                  }
+                }
+                const sortedHistory = rawHistory.sort(
+                  (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+                );
+
+                return (
+                  <div
+                    key={item.id}
+                    className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 flex flex-col justify-between gap-2.5"
+                  >
+                    <div className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 pb-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white text-xs font-bold">
+                            الدور {item.floor} • {zoneLabel}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg bg-purple-700 text-white text-xs font-bold">
+                            {facName} (#{item.fixtureIndex})
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-mono font-bold text-slate-500">
+                          #{idx + 1} • {item.id}
+                        </span>
+                      </div>
+
+                      {item.maintenanceTicket?.maximoNumber && (
+                        <div className="text-[11px] font-bold text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-1 inline-flex items-center justify-between">
+                          <span>رقم تذكرة ماكسيمو:</span>
+                          <span className="font-mono font-black">
+                            {item.maintenanceTicket.maximoNumber}
+                          </span>
+                        </div>
+                      )}
+
+                      {item.notes && (
+                        <div className="bg-white border border-blue-200 rounded-xl p-2.5 text-xs">
+                          <div className="flex items-center justify-between text-[11px] font-bold text-blue-900 mb-0.5">
+                            <span>ملاحظة قائد المبنى السابقة:</span>
+                            <span className="font-mono text-slate-500">
+                              {formatPortalTimestamp(item.updatedAt)}
+                            </span>
+                          </div>
+                          <p className="font-bold text-slate-800 whitespace-pre-wrap">
+                            {item.notes}
+                          </p>
+                        </div>
+                      )}
+
+                      {item.maintenanceTicket?.closureNotes && (
+                        <div className="bg-white border border-purple-200 rounded-xl p-2.5 text-xs">
+                          <div className="flex items-center justify-between text-[11px] font-bold text-purple-900 mb-0.5">
+                            <span>إفادة فريق الصيانة / النظافة:</span>
+                            <span className="font-mono text-slate-500">
+                              {formatPortalTimestamp(item.maintenanceTicket.closedAt)}
+                            </span>
+                          </div>
+                          <p className="font-bold text-slate-800 whitespace-pre-wrap">
+                            {item.maintenanceTicket.closureNotes}
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Expandable Conversation History ("سجل المحادثة") */}
+                      {isHistoryOpen && (
+                        <div className="bg-white border-2 border-blue-200 rounded-xl p-2.5 flex flex-col gap-1.5 max-h-52 overflow-y-auto">
+                          <div className="text-[11px] font-black text-blue-950 border-b border-slate-100 pb-1">
+                            سجل المحادثة والملاحظات ({sortedHistory.length})
+                          </div>
+                          {sortedHistory.length === 0 ? (
+                            <p className="text-[11px] text-slate-500 py-2 text-center">
+                              لا توجد سجلات محادثة إضافية.
+                            </p>
+                          ) : (
+                            sortedHistory.map((ev, hIdx) => (
+                              <div
+                                key={`${ev.timestamp}_${hIdx}`}
+                                className="p-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] flex flex-col gap-0.5"
+                              >
+                                <div className="flex items-center justify-between gap-1 font-bold text-slate-900">
+                                  <span>{ev.actorName}</span>
+                                  <span className="font-mono text-[10px] text-slate-500">
+                                    {formatPortalTimestamp(ev.timestamp)}
+                                  </span>
+                                </div>
+                                {ev.notes && (
+                                  <p className="text-slate-700 font-bold whitespace-pre-wrap">
+                                    {ev.notes}
+                                  </p>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedHistoryTicketIds((prev) => ({
+                            ...prev,
+                            [item.id]: !prev[item.id],
+                          }))
+                        }
+                        className={`px-3 py-2 rounded-xl text-xs font-bold transition border flex items-center justify-center gap-1 ${
+                          isHistoryOpen
+                            ? 'bg-blue-700 text-white border-blue-700'
+                            : 'bg-white text-blue-800 border-blue-300 hover:bg-blue-50'
+                        }`}
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>سجل المحادثة ({sortedHistory.length})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedGateTicketId(item.id);
+                          setShowGateModal(true);
+                        }}
+                        className="flex-1 px-3 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-black transition flex items-center justify-center gap-1.5 shadow-xs"
+                      >
+                        <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
+                        <span>تقييم واعتماد البلاغ</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -364,31 +667,63 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
             </span>
           )}
 
-          <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
-            <button
-              type="button"
-              onClick={() => setPortalTab('form')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
-                portalTab === 'form'
-                  ? 'bg-white text-blue-700 shadow-xs'
-                  : 'text-slate-600'
-              }`}
-            >
-              <ClipboardList className="w-3.5 h-3.5" />
-              <span>المرافق</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPortalTab('timeline')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
-                portalTab === 'timeline'
-                  ? 'bg-white text-blue-700 shadow-xs'
-                  : 'text-slate-600'
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5" />
-              <span>السجل الزمني</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer select-none hover:border-blue-400 transition">
+              <input
+                type="checkbox"
+                checked={autoDownloadImages}
+                onChange={(e) => handleToggleLeaderAutoDownload(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-blue-600 cursor-pointer"
+              />
+              <span>تحميل الصور تلقائياً</span>
+            </label>
+
+            <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPendingConfirmTab(false);
+                  setPortalTab('form');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
+                  !showPendingConfirmTab && portalTab === 'form'
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>المرافق</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPendingConfirmTab((prev) => !prev)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
+                  showPendingConfirmTab
+                    ? 'bg-purple-700 text-white shadow-xs'
+                    : pendingEvaluationTickets.length > 0
+                    ? 'text-purple-800 bg-purple-100/80'
+                    : 'text-slate-600'
+                }`}
+              >
+                <Star className="w-3.5 h-3.5" />
+                <span>بانتظار الاعتماد ({pendingEvaluationTickets.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPendingConfirmTab(false);
+                  setPortalTab('timeline');
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1 ${
+                  !showPendingConfirmTab && portalTab === 'timeline'
+                    ? 'bg-white text-blue-700 shadow-xs'
+                    : 'text-slate-600'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>السجل الزمني</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -751,6 +1086,7 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
           buildingId={currentBuilding.id}
           pendingTickets={pendingEvaluationTickets}
           leaderName={inspectorName}
+          initialTicketId={selectedGateTicketId}
           onEvaluated={() => {
             onRefreshEvaluations();
           }}

@@ -303,6 +303,34 @@ export const FixtureCard: React.FC<FixtureCardProps> = ({
     }
   };
 
+  const [autoDownloadEnabled, setAutoDownloadEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('hostels_leader_auto_download_images') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const handleAutoDownloadChange = (e: Event) => {
+      const customEv = e as CustomEvent<boolean>;
+      if (typeof customEv.detail === 'boolean') {
+        setAutoDownloadEnabled(customEv.detail);
+      } else {
+        try {
+          setAutoDownloadEnabled(
+            localStorage.getItem('hostels_leader_auto_download_images') === 'true'
+          );
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('hostels_auto_download_images_changed', handleAutoDownloadChange);
+    return () =>
+      window.removeEventListener('hostels_auto_download_images_changed', handleAutoDownloadChange);
+  }, []);
+
   useEffect(() => {
     if (existingEvaluation) {
       setStatus(existingEvaluation.status);
@@ -330,6 +358,38 @@ export const FixtureCard: React.FC<FixtureCardProps> = ({
       setMediaList([]);
     }
   }, [existingEvaluation, fixtureId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!autoDownloadEnabled || !existingEvaluation) return;
+    const hasRemoteMedia =
+      existingEvaluation.hasPhoto ||
+      (existingEvaluation.mediaCount || 0) > 0 ||
+      !!existingEvaluation.maintenanceTicket?.hasClosurePhoto ||
+      !!existingEvaluation.maintenanceTicket?.hasMaximoAttachment;
+    if (!hasRemoteMedia) return;
+
+    fetchFacilityMediaOnDemand(fixtureId).then((vault) => {
+      if (cancelled || !vault) return;
+      if (vault.media && vault.media.length > 0) {
+        setMediaList(vault.media);
+      } else if (vault.photoBase64) {
+        setMediaList([
+          {
+            id: 'legacy_photo',
+            type: 'image',
+            url: vault.photoBase64,
+            capturedAt: existingEvaluation.updatedAt,
+            capturedBy: existingEvaluation.inspectorName,
+          },
+        ]);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [autoDownloadEnabled, existingEvaluation, fixtureId]);
 
   const checkPermissionAndGate = (): boolean => {
     if (isReadOnly) {

@@ -66,7 +66,7 @@ export const MEDIA_DOC_PREFIX = 'MEDIA_';
 // ----------------------------------------------------------------------------
 // In-Memory Caches & On-Demand Media Vault LRU (Prevents OOM on Old Devices)
 // ----------------------------------------------------------------------------
-const MAX_LRU_MEDIA_CACHE_ENTRIES = 8;
+const MAX_LRU_MEDIA_CACHE_ENTRIES = 24;
 const mediaVaultLruCache = new Map<string, FacilityMediaVaultDoc>();
 const migratedLegacyIds = new Set<string>();
 let memoryEvalCache: Record<string, FixtureEvaluation> | null = null;

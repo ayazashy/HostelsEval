@@ -3,14 +3,24 @@
 // تلزم رائد المبنى بتقييم البلاغات المغلقة من الصيانة قبل فتح أي بلاغ جديد
 // ============================================================================
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { FixtureEvaluation, FacilityMediaVaultDoc } from '../../types/hostel';
 import {
   evaluateClosedTicket,
   fetchFacilityMediaOnDemand,
+  appendFacilityChatMessage,
 } from '../../services/firestoreService';
 import { compressAndWatermarkImage, formatStandardDate } from '../../utils/imageCompressor';
-import { DEFECT_TAGS, getZoneNameAr, KSU_SERVICE_EVALUATION_URL } from '../../config/facilityTemplates';
+import {
+  DEFECT_TAGS,
+  getZoneNameAr,
+  KSU_SERVICE_EVALUATION_URL,
+  resolveFixtureDisplayName,
+} from '../../config/facilityTemplates';
+import {
+  getLeaderAutoDownloadImages,
+  setLeaderAutoDownloadImages,
+} from '../../utils/sessionStore';
 import { ImageViewerModal, MediaGalleryEntry } from '../Common/ImageViewerModal';
 import { OnDemandPhotoSlot } from '../Common/OnDemandPhotoSlot';
 import {
@@ -25,12 +35,18 @@ import {
   Copy,
   Check,
   X,
+  MessageSquare,
+  Send,
+  Clock,
+  DownloadCloud,
+  Layers,
 } from 'lucide-react';
 
 interface EvaluationGateModalProps {
   buildingId: string;
   pendingTickets: FixtureEvaluation[];
   leaderName: string;
+  initialTicketId?: string;
   onEvaluated: () => void;
   onClose?: () => void;
 }
@@ -39,11 +55,243 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
   buildingId,
   pendingTickets,
   leaderName,
+  initialTicketId,
   onEvaluated,
   onClose,
 }) => {
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [currentIndex, setCurrentIndex] = useState<number>(() => {
+    if (initialTicketId) {
+      const idx = pendingTickets.findIndex((t) => t.id === initialTicketId);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  });
+
+  useEffect(() => {
+    if (initialTicketId) {
+      const idx = pendingTickets.findIndex((t) => t.id === initialTicketId);
+      if (idx >= 0) {
+        setCurrentIndex(idx);
+      }
+    }
+  }, [initialTicketId, pendingTickets]);
+
   const currentItem = pendingTickets[currentIndex] || pendingTickets[0];
+  const currentFacilityInfo = currentItem ? resolveFixtureDisplayName(currentItem) : { nameAr: 'مرفق', code: 'GEN' };
+
+  // Conversation History ("سجل المحادثة") State
+  const [showHistoryRecords, setShowHistoryRecords] = useState<boolean>(false);
+  const [chatReplyText, setChatReplyText] = useState<string>('');
+  const [isSendingReply, setIsSendingReply] = useState<boolean>(false);
+  const [localHistoryExtra, setLocalHistoryExtra] = useState<NonNullable<FixtureEvaluation['history']>>([]);
+
+  // Auto-Download Images Setting for Building Leader
+  const [autoDownloadImages, setAutoDownloadImages] = useState<boolean>(() =>
+    getLeaderAutoDownloadImages()
+  );
+  const [autoVault, setAutoVault] = useState<FacilityMediaVaultDoc | null>(null);
+  const [isAutoLoadingVault, setIsAutoLoadingVault] = useState<boolean>(false);
+  const [historyPreviewGallery, setHistoryPreviewGallery] = useState<{
+    items: MediaGalleryEntry[];
+    initialIndex: number;
+    title: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const syncSetting = (e: Event) => {
+      const customEv = e as CustomEvent<boolean>;
+      if (typeof customEv.detail === 'boolean') {
+        setAutoDownloadImages(customEv.detail);
+      } else {
+        setAutoDownloadImages(getLeaderAutoDownloadImages());
+      }
+    };
+    window.addEventListener('hostels_auto_download_images_changed', syncSetting);
+    return () => window.removeEventListener('hostels_auto_download_images_changed', syncSetting);
+  }, []);
+
+  useEffect(() => {
+    setLocalHistoryExtra([]);
+    setAutoVault(null);
+  }, [currentItem?.id]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!autoDownloadImages || !currentItem?.id) return;
+    const hasAnyMedia =
+      currentItem.hasPhoto ||
+      (currentItem.mediaCount || 0) > 0 ||
+      !!currentItem.photoBase64 ||
+      !!currentItem.maintenanceTicket?.hasClosurePhoto ||
+      !!currentItem.maintenanceTicket?.closurePhotoBase64 ||
+      !!currentItem.maintenanceTicket?.hasMaximoAttachment ||
+      !!currentItem.maintenanceTicket?.maximoAttachmentBase64;
+    if (!hasAnyMedia) return;
+
+    setIsAutoLoadingVault(true);
+    fetchFacilityMediaOnDemand(currentItem.id)
+      .then((vault) => {
+        if (!cancelled && vault) {
+          setAutoVault(vault);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsAutoLoadingVault(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [autoDownloadImages, currentItem?.id]);
+
+  const handleToggleAutoDownload = (checked: boolean) => {
+    setAutoDownloadImages(checked);
+    setLeaderAutoDownloadImages(checked);
+  };
+
+  // Synthesize chronological conversation & history records for "سجل المحادثة"
+  const conversationRecords = React.useMemo(() => {
+    if (!currentItem) return [];
+    const baseHistory = Array.isArray(currentItem.history) ? [...currentItem.history] : [];
+    // Ensure initial inspection report / note is always visible even if history array wasn't populated
+    const hasInitialReport = baseHistory.some(
+      (h) => h.action === 'inspection' || (currentItem.notes && h.notes === currentItem.notes)
+    );
+    if (!hasInitialReport && (currentItem.notes || (currentItem.defects && currentItem.defects.length > 0))) {
+      baseHistory.unshift({
+        id: `init_${currentItem.id}`,
+        timestamp: currentItem.updatedAt || new Date().toISOString(),
+        actorName: currentItem.inspectorName || 'قائد المبنى',
+        actorRole: 'leader',
+        action: 'inspection',
+        status: currentItem.status,
+        notes: currentItem.notes || 'بلاغ فحص مرفق',
+        defects: currentItem.defects,
+        hasMedia: currentItem.hasPhoto || (currentItem.mediaCount || 0) > 0,
+      });
+    }
+    // Ensure maintenance closure record is visible in conversation history
+    const ticket = currentItem.maintenanceTicket;
+    if (ticket?.closedAt) {
+      const hasClosureEntry = baseHistory.some(
+        (h) =>
+          h.action === 'maintenance_closed' ||
+          (ticket.closureNotes && h.notes?.includes(ticket.closureNotes))
+      );
+      if (!hasClosureEntry) {
+        baseHistory.push({
+          id: `closed_${currentItem.id}`,
+          timestamp: ticket.closedAt,
+          actorName: ticket.closedBy || 'فريق الصيانة / النظافة',
+          actorRole: ticket.department === 'cleaning' ? 'cleaning' : 'maintenance',
+          action: 'maintenance_closed',
+          status: currentItem.status,
+          notes: ticket.closureNotes
+            ? `إفادة الإنجاز: ${ticket.closureNotes}`
+            : 'تم إنجاز البلاغ وإرساله لاعتماد قائد المبنى',
+          hasMedia: !!ticket.hasClosurePhoto || !!ticket.closurePhotoBase64,
+        });
+      }
+    }
+    return [...baseHistory, ...localHistoryExtra].sort(
+      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+  }, [currentItem, localHistoryExtra]);
+
+  const handleSendHistoryChat = async () => {
+    if (!currentItem || !chatReplyText.trim() || isSendingReply) return;
+    setIsSendingReply(true);
+    try {
+      const msgText = chatReplyText.trim();
+      await appendFacilityChatMessage(currentItem, {
+        actorName: leaderName || 'قائد المبنى',
+        actorRole: 'leader',
+        message: msgText,
+      });
+      setLocalHistoryExtra((prev) => [
+        ...prev,
+        {
+          id: `chat_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          actorName: leaderName || 'قائد المبنى',
+          actorRole: 'leader',
+          action: 'chat_message',
+          status: currentItem.status,
+          notes: msgText,
+        },
+      ]);
+      setChatReplyText('');
+    } finally {
+      setIsSendingReply(false);
+    }
+  };
+
+  const handlePreviewAutoVaultGallery = async (target: 'before' | 'after' | 'maximo', beforeIdx = 0) => {
+    if (!currentItem) return;
+    let vault = autoVault;
+    if (!vault) {
+      setIsAutoLoadingVault(true);
+      try {
+        vault = await fetchFacilityMediaOnDemand(currentItem.id);
+        if (vault) setAutoVault(vault);
+      } finally {
+        setIsAutoLoadingVault(false);
+      }
+    }
+    const entries: MediaGalleryEntry[] = [];
+    const beforeUrls: string[] = [];
+    if (vault?.media && vault.media.length > 0) {
+      vault.media.forEach((m) => {
+        if (m.url) beforeUrls.push(m.url);
+      });
+    } else if (vault?.photoBase64) {
+      beforeUrls.push(vault.photoBase64);
+    } else if (currentItem.photoBase64) {
+      beforeUrls.push(currentItem.photoBase64);
+    }
+    beforeUrls.forEach((url, idx) => {
+      entries.push({
+        url,
+        type: 'image',
+        label: `صورة البلاغ قبل الإصلاح (${idx + 1})`,
+      });
+    });
+    const afterIndexInGallery = entries.length;
+    const afterUrl = vault?.closurePhotoBase64 || currentItem.maintenanceTicket?.closurePhotoBase64;
+    if (afterUrl) {
+      entries.push({
+        url: afterUrl,
+        type: 'image',
+        label: 'صورة ما بعد الإصلاح',
+      });
+    }
+    const maximoIndexInGallery = entries.length;
+    const maximoUrl =
+      vault?.maximoAttachmentBase64 || currentItem.maintenanceTicket?.maximoAttachmentBase64;
+    if (maximoUrl) {
+      entries.push({
+        url: maximoUrl,
+        type: 'image',
+        label: 'صورة تذكرة ماكسيمو',
+      });
+    }
+    if (entries.length === 0) return;
+    let initialIdx = 0;
+    if (target === 'before') {
+      initialIdx = Math.min(beforeIdx, Math.max(0, beforeUrls.length - 1));
+    } else if (target === 'after' && afterUrl) {
+      initialIdx = afterIndexInGallery;
+    } else if (target === 'maximo' && maximoUrl) {
+      initialIdx = maximoIndexInGallery;
+    }
+    setHistoryPreviewGallery({
+      items: entries,
+      initialIndex: initialIdx,
+      title: `${currentFacilityInfo.nameAr} (#${currentItem.fixtureIndex})`,
+    });
+  };
 
   const [isFixed, setIsFixed] = useState<boolean | null>(true);
   const [rating, setRating] = useState<number>(5);
@@ -250,12 +498,85 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-4 sm:p-5 overflow-y-auto flex-1 flex flex-col gap-4 text-xs">
+          {/* Ticket Selector & Leader Controls Bar (Choose Ticket + Auto-Download Images + Conversation Record) */}
+          <div className="bg-slate-100 border border-slate-200 rounded-2xl p-3 flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryRecords((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border ${
+                    showHistoryRecords
+                      ? 'bg-blue-700 text-white border-blue-700 shadow-xs'
+                      : 'bg-white text-blue-800 border-blue-300 hover:bg-blue-50'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>سجل المحادثة ({conversationRecords.length})</span>
+                </button>
+
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-800 cursor-pointer select-none hover:border-blue-400 transition">
+                  <input
+                    type="checkbox"
+                    checked={autoDownloadImages}
+                    onChange={(e) => handleToggleAutoDownload(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded accent-blue-600 cursor-pointer"
+                  />
+                  <DownloadCloud className="w-3.5 h-3.5 text-blue-600" />
+                  <span>تحميل الصور تلقائياً</span>
+                </label>
+              </div>
+
+              <span className="text-[11px] font-bold text-slate-600">
+                بلاغ {currentIndex + 1} من {pendingTickets.length}
+              </span>
+            </div>
+
+            {pendingTickets.length > 1 && (
+              <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-200">
+                <div className="flex items-center gap-1 text-[11px] font-bold text-slate-600">
+                  <Layers className="w-3.5 h-3.5 text-purple-700" />
+                  <span>اختر البلاغ المراد معاينته واعتماده:</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-0.5">
+                  {pendingTickets.map((item, idx) => {
+                    const fac = resolveFixtureDisplayName(item);
+                    const isSelected = idx === currentIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setCurrentIndex(idx)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 border text-right ${
+                          isSelected
+                            ? 'bg-purple-700 text-white border-purple-700 shadow-xs'
+                            : 'bg-white text-slate-700 border-slate-300 hover:border-purple-400 hover:bg-purple-50/40'
+                        }`}
+                      >
+                        <span>
+                          الدور {item.floor} • {getZoneNameAr(item.wingId, false)}
+                        </span>
+                        <span className={isSelected ? 'text-purple-200' : 'text-slate-400'}>|</span>
+                        <span>
+                          {fac.nameAr} (#{item.fixtureIndex})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Ticket Summary Card */}
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 flex flex-col gap-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white font-bold">
                   {currentItem.buildingId} • الدور {currentItem.floor} • {getZoneNameAr(currentItem.wingId, false)}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-blue-700 text-white font-bold">
+                  {currentFacilityInfo.nameAr} (#{currentItem.fixtureIndex})
                 </span>
                 <span className="font-mono font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
                   {currentItem.id}
@@ -312,6 +633,246 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
                   );
                 })}
               </div>
+            )}
+
+            {/* Leader's Previous Note (What the Building Leader wrote previously) */}
+            {currentItem.notes && (
+              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-2.5 flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-blue-900">
+                  <span>ملاحظة قائد المبنى السابقة:</span>
+                  <span className="font-mono text-slate-500">
+                    {formatStandardDate(currentItem.updatedAt, true)}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-800 font-bold leading-relaxed whitespace-pre-wrap">
+                  {currentItem.notes}
+                </p>
+              </div>
+            )}
+
+            {/* Auto-Downloaded Images Strip (when "تحميل الصور تلقائياً" is enabled) */}
+            {autoDownloadImages &&
+              (currentItem.hasPhoto ||
+                (currentItem.mediaCount || 0) > 0 ||
+                !!currentItem.photoBase64 ||
+                !!currentItem.maintenanceTicket?.hasClosurePhoto ||
+                !!currentItem.maintenanceTicket?.closurePhotoBase64 ||
+                !!currentItem.maintenanceTicket?.hasMaximoAttachment ||
+                !!currentItem.maintenanceTicket?.maximoAttachmentBase64) && (
+                <div className="bg-white border border-blue-200 rounded-xl p-2.5 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-blue-900 flex items-center gap-1">
+                      <DownloadCloud className="w-3.5 h-3.5 text-blue-600" />
+                      <span>معاينة الصور التلقائية (قبل وبعد الإصلاح):</span>
+                    </span>
+                    {isAutoLoadingVault && (
+                      <span className="text-[10px] font-bold text-blue-600">جاري التحميل...</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(() => {
+                      const beforeList: string[] = [];
+                      if (autoVault?.media && autoVault.media.length > 0) {
+                        autoVault.media.forEach((m) => {
+                          if (m.url) beforeList.push(m.url);
+                        });
+                      } else if (autoVault?.photoBase64) {
+                        beforeList.push(autoVault.photoBase64);
+                      } else if (currentItem.photoBase64) {
+                        beforeList.push(currentItem.photoBase64);
+                      }
+                      const count = Math.max(
+                        beforeList.length,
+                        currentItem.mediaCount || (currentItem.hasPhoto ? 1 : 0)
+                      );
+                      return Array.from({ length: count }).map((_, idx) => (
+                        <OnDemandPhotoSlot
+                          key={`auto_before_${idx}`}
+                          loadedUrl={beforeList[idx]}
+                          mediaType="image"
+                          badgeLabel={count > 1 ? `قبل الإصلاح (${idx + 1})` : 'قبل الإصلاح'}
+                          badgeTone="rose"
+                          isLoading={isAutoLoadingVault && !beforeList[idx]}
+                          onClick={() => handlePreviewAutoVaultGallery('before', idx)}
+                          sizeClass="w-24 h-24"
+                        />
+                      ));
+                    })()}
+                    {(currentItem.maintenanceTicket?.hasClosurePhoto ||
+                      !!currentItem.maintenanceTicket?.closurePhotoBase64 ||
+                      !!autoVault?.closurePhotoBase64) && (
+                      <OnDemandPhotoSlot
+                        loadedUrl={
+                          autoVault?.closurePhotoBase64 ||
+                          currentItem.maintenanceTicket?.closurePhotoBase64
+                        }
+                        mediaType="image"
+                        badgeLabel="بعد الإصلاح"
+                        badgeTone="emerald"
+                        isLoading={
+                          isAutoLoadingVault &&
+                          !(
+                            autoVault?.closurePhotoBase64 ||
+                            currentItem.maintenanceTicket?.closurePhotoBase64
+                          )
+                        }
+                        onClick={() => handlePreviewAutoVaultGallery('after')}
+                        sizeClass="w-24 h-24"
+                      />
+                    )}
+                    {(currentItem.maintenanceTicket?.hasMaximoAttachment ||
+                      !!currentItem.maintenanceTicket?.maximoAttachmentBase64 ||
+                      !!autoVault?.maximoAttachmentBase64) && (
+                      <OnDemandPhotoSlot
+                        loadedUrl={
+                          autoVault?.maximoAttachmentBase64 ||
+                          currentItem.maintenanceTicket?.maximoAttachmentBase64
+                        }
+                        mediaType="image"
+                        badgeLabel="تذكرة ماكسيمو"
+                        badgeTone="blue"
+                        isLoading={
+                          isAutoLoadingVault &&
+                          !(
+                            autoVault?.maximoAttachmentBase64 ||
+                            currentItem.maintenanceTicket?.maximoAttachmentBase64
+                          )
+                        }
+                        onClick={() => handlePreviewAutoVaultGallery('maximo')}
+                        sizeClass="w-24 h-24"
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+
+            {/* Expandable Conversation & History Panel ("سجل المحادثة") */}
+            {showHistoryRecords && (
+              <div className="bg-white border-2 border-blue-200 rounded-xl p-3 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-blue-950">
+                    <MessageSquare className="w-4 h-4 text-blue-700" />
+                    <span>سجل المحادثة والملاحظات السابقة ({conversationRecords.length})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowHistoryRecords(false)}
+                    className="text-slate-400 hover:text-slate-700 p-0.5"
+                    title="إغلاق سجل المحادثة"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {conversationRecords.length === 0 ? (
+                  <p className="text-xs text-slate-500 text-center py-3">
+                    لا توجد سجلات محادثة سابقة لهذا المرفق.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2 max-h-60 overflow-y-auto pr-0.5">
+                    {conversationRecords.map((ev, idx) => {
+                      const isLeaderMsg = ev.actorRole === 'leader' || ev.action === 'inspection';
+                      const actionBadge =
+                        ev.action === 'inspection'
+                          ? 'بلاغ وملاحظة قائد المبنى'
+                          : ev.action === 'maximo_registered'
+                          ? 'تسجيل رقم ماكسيمو'
+                          : ev.action === 'maintenance_closed'
+                          ? 'إجراء فريق الصيانة / النظافة'
+                          : ev.action === 'leader_rejected_reopened'
+                          ? 'رفض إغلاق سابق من القائد'
+                          : ev.action === 'chat_message'
+                          ? 'رسالة محادثة'
+                          : 'سجل متابعة';
+                      return (
+                        <div
+                          key={`${ev.timestamp}_${idx}`}
+                          className={`p-2.5 rounded-xl border text-xs flex flex-col gap-1 ${
+                            isLeaderMsg
+                              ? 'bg-blue-50/70 border-blue-200'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                                  isLeaderMsg
+                                    ? 'bg-blue-700 text-white'
+                                    : 'bg-slate-800 text-white'
+                                }`}
+                              >
+                                {actionBadge}
+                              </span>
+                              <span className="font-bold text-slate-900">{ev.actorName}</span>
+                            </div>
+                            <span className="font-mono text-[10px] text-slate-500 flex items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              {formatStandardDate(ev.timestamp, true)}
+                            </span>
+                          </div>
+                          {ev.notes && (
+                            <p className="text-slate-800 font-bold leading-relaxed whitespace-pre-wrap mt-0.5">
+                              {ev.notes}
+                            </p>
+                          )}
+                          {ev.defects && ev.defects.length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {ev.defects.map((dId) => {
+                                const tag = DEFECT_TAGS.find((t) => t.id === dId);
+                                return (
+                                  <span
+                                    key={dId}
+                                    className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold"
+                                  >
+                                    {tag ? tag.labelAr : dId}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Add Note / Message to Conversation Record */}
+                <div className="flex items-center gap-2 pt-2 border-t border-slate-200">
+                  <input
+                    type="text"
+                    value={chatReplyText}
+                    onChange={(e) => setChatReplyText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSendHistoryChat();
+                      }
+                    }}
+                    placeholder="أضف ملاحظة أو رداً في سجل المحادثة..."
+                    className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-bold focus:outline-none focus:border-blue-600 bg-slate-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSendHistoryChat}
+                    disabled={!chatReplyText.trim() || isSendingReply}
+                    className="px-3 py-1.5 rounded-xl bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white text-xs font-bold transition flex items-center gap-1 shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>إرسال</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {historyPreviewGallery && (
+              <ImageViewerModal
+                src={historyPreviewGallery.items[historyPreviewGallery.initialIndex]?.url || null}
+                items={historyPreviewGallery.items}
+                initialIndex={historyPreviewGallery.initialIndex}
+                title={historyPreviewGallery.title}
+                onClose={() => setHistoryPreviewGallery(null)}
+              />
             )}
 
             {/* Maintenance Closure Report */}
