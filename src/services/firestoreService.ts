@@ -2025,6 +2025,28 @@ export async function closeMaintenanceTicket(
     }
   }
 
+  // Enforce Admin Feature Flag: Require Post-Maintenance Photo on Ticket Closure when enabled
+  let requireClosurePhoto = true;
+  try {
+    const rawFlags = localStorage.getItem('hostels_admin_feature_flags');
+    if (rawFlags) {
+      const parsedFlags = JSON.parse(rawFlags);
+      if (typeof parsedFlags?.requireMaintenanceClosurePhoto === 'boolean') {
+        requireClosurePhoto = parsedFlags.requireMaintenanceClosurePhoto;
+      }
+    }
+  } catch {
+    // default true
+  }
+  if (requireClosurePhoto && !params.closurePhotoBase64) {
+    return {
+      success: false,
+      cloudSynced: false,
+      cloudError: 'يلزم إرفاق صورة بعد الإصلاح لإغلاق البلاغ.',
+      code: 'failed-precondition',
+    };
+  }
+
   const nowIso = new Date().toISOString();
   const prevTicket = evaluation.maintenanceTicket || { status: 'open' };
   const finalMaximoNumber = params.maximoNumber?.trim() || prevTicket.maximoNumber;

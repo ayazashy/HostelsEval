@@ -462,7 +462,10 @@ service cloud.firestore {
           }`}
         >
           <Power className="w-4 h-4" />
-          <span>تفعيل وتعطيل الميزات ({Object.values(featureFlags).filter(Boolean).length}/5)</span>
+          <span>
+            تفعيل وتعطيل الميزات ({Object.values(featureFlags).filter(Boolean).length}/
+            {Object.keys(featureFlags).length})
+          </span>
         </button>
 
         <button
@@ -687,7 +690,43 @@ service cloud.firestore {
             </button>
           </div>
 
-          <div className="bg-white border border-slate-200 p-4 rounded-2xl flex items-center justify-between shadow-sm md:col-span-2">
+          <div className="bg-white border border-slate-200 p-4 rounded-2xl flex items-center justify-between shadow-sm">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center text-emerald-700">
+                <Camera className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  إلزام الصيانة بصورة بعد الإصلاح
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  اشترط إرفاق صورة توثيقية بعد الإصلاح قبل السماح بإغلاق البلاغ
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => toggleFeature('requireMaintenanceClosurePhoto')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition inline-flex items-center gap-1.5 ${
+                featureFlags.requireMaintenanceClosurePhoto
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                  : 'bg-slate-100 text-slate-500'
+              }`}
+            >
+              {featureFlags.requireMaintenanceClosurePhoto ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>مفعّل (إلزامي)</span>
+                </>
+              ) : (
+                <>
+                  <Circle className="w-3.5 h-3.5 text-slate-400" />
+                  <span>معطّل (اختياري)</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="bg-white border border-slate-200 p-4 rounded-2xl flex items-center justify-between shadow-sm">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700">
                 <Eye className="w-5 h-5" />

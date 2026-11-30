@@ -314,6 +314,7 @@ export interface AdminFeatureFlags {
   enablePhotoCapture: boolean;
   enableOfficialReports: boolean;
   enablePublicView: boolean;
+  requireMaintenanceClosurePhoto: boolean;
 }
 
 export interface LeaderAccount {

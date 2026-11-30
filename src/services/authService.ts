@@ -42,6 +42,7 @@ const DEFAULT_FEATURE_FLAGS: AdminFeatureFlags = {
   enablePhotoCapture: true,
   enableOfficialReports: true,
   enablePublicView: true, // Landing page with 3D visualization and dashboard is public by default
+  requireMaintenanceClosurePhoto: true,
 };
 
 const FEATURE_FLAGS_KEY = 'hostels_admin_feature_flags';

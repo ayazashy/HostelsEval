@@ -29,6 +29,7 @@ import {
   appendFacilityChatMessage,
   fetchFacilityMediaOnDemand,
 } from '../../services/firestoreService';
+import { getFeatureFlags } from '../../services/authService';
 import {
   processFacilityMediaFile,
   compressAndWatermarkImage,
@@ -118,6 +119,17 @@ export const MaintenancePortal: React.FC<MaintenancePortalProps> = ({
   } | null>(null);
   const [isProcessingClosureFile, setIsProcessingClosureFile] = useState<boolean>(false);
   const [isSubmittingClosure, setIsSubmittingClosure] = useState<boolean>(false);
+  const [requireClosurePhoto, setRequireClosurePhoto] = useState<boolean>(
+    () => getFeatureFlags().requireMaintenanceClosurePhoto
+  );
+
+  React.useEffect(() => {
+    const syncFlags = () => {
+      setRequireClosurePhoto(getFeatureFlags().requireMaintenanceClosurePhoto);
+    };
+    window.addEventListener('hostels_feature_flags_updated', syncFlags);
+    return () => window.removeEventListener('hostels_feature_flags_updated', syncFlags);
+  }, []);
 
   // Facility Chat Thread Modal State for Technicians
   const [chatItem, setChatItem] = useState<FixtureEvaluation | null>(null);
@@ -691,9 +703,14 @@ export const MaintenancePortal: React.FC<MaintenancePortalProps> = ({
     e.preventDefault();
     if (!closingItem) return;
 
+    if (requireClosurePhoto && !closurePhotoBase64) {
+      alert('يلزم إرفاق صورة بعد الإصلاح قبل إغلاق البلاغ.');
+      return;
+    }
+
     setIsSubmittingClosure(true);
     try {
-      await closeMaintenanceTicket(closingItem, {
+      const res = await closeMaintenanceTicket(closingItem, {
         maximoNumber: closureMaximoNumber.trim() || undefined,
         maximoUrl: closureMaximoUrl.trim() || undefined,
         attachmentBase64: closureAttachment?.base64,
@@ -707,6 +724,10 @@ export const MaintenancePortal: React.FC<MaintenancePortalProps> = ({
         closurePhotoBase64,
         actorName: technicianName,
       });
+      if (!res.success) {
+        alert(res.cloudError || 'تعذر إغلاق البلاغ');
+        return;
+      }
       setClosingItem(null);
       onRefreshEvaluations();
     } catch (err: any) {
@@ -1629,9 +1650,20 @@ export const MaintenancePortal: React.FC<MaintenancePortalProps> = ({
               )}
 
               <div className="flex flex-col gap-1.5">
-                <label className="font-bold text-slate-700">
-                  صورة بعد الإصلاح:
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="font-bold text-slate-700">
+                    صورة بعد الإصلاح:
+                  </label>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                      requireClosurePhoto
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {requireClosurePhoto ? 'إلزامي' : 'اختياري'}
+                  </span>
+                </div>
                 {closurePhotoBase64 ? (
                   <div className="relative w-28 h-28 rounded-xl overflow-hidden border-2 border-emerald-500">
                     <img
@@ -1648,7 +1680,13 @@ export const MaintenancePortal: React.FC<MaintenancePortalProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <label className="cursor-pointer border-2 border-dashed border-emerald-400 hover:border-emerald-600 rounded-xl p-3.5 bg-emerald-50/50 flex items-center justify-center gap-2 text-emerald-900 font-bold">
+                  <label
+                    className={`cursor-pointer border-2 border-dashed rounded-xl p-3.5 flex items-center justify-center gap-2 font-bold ${
+                      requireClosurePhoto
+                        ? 'border-amber-400 hover:border-amber-600 bg-amber-50/50 text-amber-950'
+                        : 'border-emerald-400 hover:border-emerald-600 bg-emerald-50/50 text-emerald-900'
+                    }`}
+                  >
                     <input
                       type="file"
                       accept="image/*"
@@ -1656,8 +1694,16 @@ export const MaintenancePortal: React.FC<MaintenancePortalProps> = ({
                       onChange={handleClosurePhotoSelect}
                       className="hidden"
                     />
-                    <Camera className="w-5 h-5 text-emerald-600" />
-                    <span>التقاط أو إرفاق صورة بعد الإصلاح</span>
+                    <Camera
+                      className={`w-5 h-5 ${
+                        requireClosurePhoto ? 'text-amber-600' : 'text-emerald-600'
+                      }`}
+                    />
+                    <span>
+                      {requireClosurePhoto
+                        ? 'التقاط أو إرفاق صورة بعد الإصلاح (إلزامي)'
+                        : 'التقاط أو إرفاق صورة بعد الإصلاح'}
+                    </span>
                   </label>
                 )}
               </div>
@@ -1677,13 +1723,19 @@ export const MaintenancePortal: React.FC<MaintenancePortalProps> = ({
 
               <button
                 type="submit"
-                disabled={isSubmittingClosure || isProcessingClosureFile}
-                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-sm transition flex items-center justify-center gap-1.5"
+                disabled={
+                  isSubmittingClosure ||
+                  isProcessingClosureFile ||
+                  (requireClosurePhoto && !closurePhotoBase64)
+                }
+                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-bold shadow-sm transition flex items-center justify-center gap-1.5"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
                   {isSubmittingClosure
                     ? 'جاري الإغلاق...'
+                    : requireClosurePhoto && !closurePhotoBase64
+                    ? 'أرفق صورة بعد الإصلاح لإغلاق البلاغ'
                     : 'تأكيد إغلاق البلاغ'}
                 </span>
               </button>
