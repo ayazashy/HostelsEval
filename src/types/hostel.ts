@@ -221,11 +221,31 @@ export interface EvaluationHistoryEntry {
   resolvedBy?: string;
 }
 
+export interface BuildingFixtureOverride {
+  typeCode: FixtureTypeCode;
+  count: number; // 0 = hidden/disabled in this scope, 1..20 = exact count
+  nameAr?: string;
+  nameEn?: string;
+  iconName?: string;
+  defaultDefectTags?: string[];
+  isCustomAdded?: boolean;
+}
+
+export interface BuildingFacilityOverrides {
+  byBuilding?: Record<string, Record<string, BuildingFixtureOverride>>;
+  byZone?: Record<string, Record<string, Record<string, BuildingFixtureOverride>>>; // key: "W1", "W41", "W6", etc.
+  byFloorZone?: Record<string, Record<string, Record<string, BuildingFixtureOverride>>>; // key: "F2-W1", "F1-W41", etc.
+}
+
 export interface BuildingStructure {
   buildingId: string;
   floorsCount: number;
   // floorNumber (1..floorsCount) -> array of active tower numbers (e.g. [1, 2, 3, 4] or for 5th floor [1, 2])
   floorTowers: Record<number, number[]>;
+  // Optional explicit per-floor zone IDs supporting all zones: 1, 2, 3, 4, 41, 42, 5, 6, 7
+  floorZones?: Record<number, number[]>;
+  // Optional hierarchical per-building, per-zone, and per-floor-zone facility overrides
+  facilityOverrides?: BuildingFacilityOverrides;
   updatedAt?: string;
 }
 

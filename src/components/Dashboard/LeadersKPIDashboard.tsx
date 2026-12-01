@@ -7,10 +7,11 @@
 import React, { useMemo, useState } from 'react';
 import { BuildingInfo, FixtureEvaluation } from '../../types/hostel';
 import { getBuildingStructure } from '../../utils/buildingStructureStore';
+import { loadActiveFacilityCategories } from '../../config/facilityTemplates';
 import {
-  getZonesForFloor,
-  loadActiveFacilityCategories,
-} from '../../config/facilityTemplates';
+  getActiveZonesForFloor,
+  resolveFacilityTemplatesForLocation,
+} from '../../utils/facilityResolver';
 import {
   BarChart3,
   CheckCircle2,
@@ -245,16 +246,17 @@ export const LeadersKPIDashboard: React.FC<LeadersKPIDashboardProps> = ({
       const floorBreakdown: FloorScanStat[] = [];
 
       for (let f = 1; f <= structure.floorsCount; f++) {
-        const activeTowers = structure.floorTowers[f] || [1, 2, 3, 4];
-        const zones = getZonesForFloor(f, activeTowers);
+        const zones = getActiveZonesForFloor(structure, f);
         let floorRequired = 0;
 
         for (const zId of zones) {
           for (const cat of activeCategories) {
-            const templates =
-              cat.wingTemplates[zId] !== undefined
-                ? cat.wingTemplates[zId]
-                : cat.wingTemplates[1] || [];
+            const templates = resolveFacilityTemplatesForLocation({
+              category: cat,
+              floor: f,
+              wingId: zId,
+              structure,
+            });
             for (const tmpl of templates) {
               floorRequired += tmpl.count;
             }

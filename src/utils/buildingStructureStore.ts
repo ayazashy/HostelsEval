@@ -111,6 +111,52 @@ export async function saveBuildingStructure(
 }
 
 /**
+ * Save / Update multiple building structures at once and push atomically to Cloud Firestore.
+ */
+export async function saveMultipleBuildingStructures(
+  structuresMap: Record<string, BuildingStructure>,
+  pushToCloud: boolean = true
+): Promise<CloudSaveResult> {
+  try {
+    const nowIso = new Date().toISOString();
+    const all = loadAllBuildingStructures();
+    for (const [bId, struct] of Object.entries(structuresMap)) {
+      const upper = bId.toUpperCase();
+      all[upper] = {
+        ...struct,
+        buildingId: upper,
+        updatedAt: struct.updatedAt || nowIso,
+      };
+    }
+    try {
+      localStorage.setItem(STRUCTURES_STORAGE_KEY, JSON.stringify(all));
+      localStorage.setItem('hostels_building_structures_updated_at', nowIso);
+      localStorage.setItem('hostels_structure_version', Date.now().toString());
+    } catch (e) {
+      console.warn('[StructureStore] Failed writing multiple structures to localStorage:', e);
+    }
+
+    window.dispatchEvent(
+      new CustomEvent('hostels_structure_updated', {
+        detail: { buildingId: 'ALL', fromCloud: false },
+      })
+    );
+
+    if (pushToCloud) {
+      return await saveBuildingStructuresToCloud(all);
+    }
+    return { success: true, cloudSynced: false };
+  } catch (err: any) {
+    console.error('[StructureStore] Failed to save multiple building structures:', err);
+    return {
+      success: false,
+      cloudSynced: false,
+      cloudError: err?.message,
+    };
+  }
+}
+
+/**
  * Reset building structure back to default and synchronize with Firebase Cloud Firestore
  */
 export function resetBuildingStructure(

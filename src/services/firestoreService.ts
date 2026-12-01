@@ -3630,13 +3630,38 @@ async function writeGlobalSystemConfigPatch(
   const docRef = doc(db, EVALUATIONS_COLLECTION, GLOBAL_SYSTEM_CONFIG_DOC_ID);
 
   try {
-    // Ensure we have latest baseline fields before writing a clean document (zero index bloat!)
-    if (Object.keys(inMemorySystemConfigDoc).length === 0) {
+    // Always fetch fresh cloud doc before merging so concurrent edits across buildings never overwrite each other!
+    try {
+      const snap = await getDoc(docRef);
+      if (snap.exists()) {
+        inMemorySystemConfigDoc = snap.data() || {};
+      }
+    } catch {}
+
+    let mergedBuildingStructuresJson =
+      patch.buildingStructuresJson ?? inMemorySystemConfigDoc.buildingStructuresJson;
+
+    if (
+      typeof patch.buildingStructuresJson === 'string' &&
+      typeof inMemorySystemConfigDoc.buildingStructuresJson === 'string'
+    ) {
       try {
-        const snap = await getDoc(docRef);
-        if (snap.exists()) {
-          inMemorySystemConfigDoc = snap.data() || {};
+        const cloudMap: Record<string, BuildingStructure> = JSON.parse(
+          inMemorySystemConfigDoc.buildingStructuresJson
+        );
+        const incomingMap: Record<string, BuildingStructure> = JSON.parse(
+          patch.buildingStructuresJson
+        );
+        const merged: Record<string, BuildingStructure> = { ...cloudMap };
+        for (const [bId, inc] of Object.entries(incomingMap)) {
+          const cur = merged[bId];
+          const curTs = cur?.updatedAt ? Date.parse(cur.updatedAt) : 0;
+          const incTs = inc?.updatedAt ? Date.parse(inc.updatedAt) : 0;
+          if (!cur || incTs >= curTs) {
+            merged[bId] = inc;
+          }
         }
+        mergedBuildingStructuresJson = JSON.stringify(stripUndefinedValues(merged));
       } catch {}
     }
 
@@ -3644,8 +3669,7 @@ async function writeGlobalSystemConfigPatch(
       id: GLOBAL_SYSTEM_CONFIG_DOC_ID,
       buildingId: 'CAMPUS_GLOBAL',
       schemaVersion: 1,
-      buildingStructuresJson:
-        patch.buildingStructuresJson ?? inMemorySystemConfigDoc.buildingStructuresJson,
+      buildingStructuresJson: mergedBuildingStructuresJson,
       buildingStructuresUpdatedAt:
         patch.buildingStructuresUpdatedAt ?? inMemorySystemConfigDoc.buildingStructuresUpdatedAt,
       customFacilitiesJson:

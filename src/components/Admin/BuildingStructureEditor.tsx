@@ -10,6 +10,12 @@ import {
   saveBuildingStructure,
   resetBuildingStructure,
 } from '../../utils/buildingStructureStore';
+import { getZoneNameAr } from '../../config/facilityTemplates';
+import {
+  ALL_STANDARD_ZONE_IDS,
+  deriveFloorTowersFromZones,
+  getActiveZonesForFloor,
+} from '../../utils/facilityResolver';
 import { BuildingStructure } from '../../types/hostel';
 import {
   Building2,
@@ -20,9 +26,16 @@ import {
   CheckSquare,
   Square,
   Cloud,
+  Sliders,
 } from 'lucide-react';
 
-export const BuildingStructureEditor: React.FC = () => {
+interface BuildingStructureEditorProps {
+  onCustomizeBuildingFacilities?: (buildingId: string) => void;
+}
+
+export const BuildingStructureEditor: React.FC<BuildingStructureEditorProps> = ({
+  onCustomizeBuildingFacilities,
+}) => {
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>('B14');
   const [structure, setStructure] = useState<BuildingStructure>(() =>
     getBuildingStructure('B14')
@@ -49,39 +62,55 @@ export const BuildingStructureEditor: React.FC = () => {
 
   const handleFloorsCountChange = (newCount: number) => {
     const updatedTowers = { ...structure.floorTowers };
+    const updatedZones = { ...(structure.floorZones || {}) };
     for (let f = 1; f <= newCount; f++) {
       if (!updatedTowers[f] || updatedTowers[f].length === 0) {
         // Default: Floor 5 has [1, 2], other floors have [1, 2, 3, 4]
         updatedTowers[f] = f === 5 ? [1, 2] : [1, 2, 3, 4];
+      }
+      if (!updatedZones[f] || updatedZones[f].length === 0) {
+        updatedZones[f] = getActiveZonesForFloor(
+          { ...structure, floorTowers: updatedTowers, floorZones: updatedZones },
+          f
+        );
       }
     }
     setStructure({
       ...structure,
       floorsCount: newCount,
       floorTowers: updatedTowers,
+      floorZones: updatedZones,
     });
     setSaveStatus('idle');
   };
 
-  const handleToggleTower = (floorNum: number, towerId: number) => {
-    const currentTowers = structure.floorTowers[floorNum] || [1, 2, 3, 4];
-    let nextTowers: number[];
+  const handleToggleZone = (floorNum: number, zoneId: number) => {
+    const currentZones = getActiveZonesForFloor(structure, floorNum);
+    let nextZones: number[];
 
-    if (currentTowers.includes(towerId)) {
-      if (currentTowers.length === 1) {
-        alert('يجب أن يحتوي كل دور على جناح واحد نشط على الأقل');
+    if (currentZones.includes(zoneId)) {
+      if (currentZones.length === 1) {
+        alert('يجب أن يحتوي كل دور على نطاق واحد نشط على الأقل');
         return;
       }
-      nextTowers = currentTowers.filter((id) => id !== towerId);
+      nextZones = currentZones.filter((id) => id !== zoneId);
     } else {
-      nextTowers = [...currentTowers, towerId].sort();
+      nextZones = ALL_STANDARD_ZONE_IDS.filter(
+        (id) => id === zoneId || currentZones.includes(id)
+      );
     }
+
+    const derivedTowers = deriveFloorTowersFromZones(nextZones);
 
     setStructure({
       ...structure,
       floorTowers: {
         ...structure.floorTowers,
-        [floorNum]: nextTowers,
+        [floorNum]: derivedTowers,
+      },
+      floorZones: {
+        ...(structure.floorZones || {}),
+        [floorNum]: nextZones,
       },
     });
     setSaveStatus('idle');
@@ -121,7 +150,17 @@ export const BuildingStructureEditor: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onCustomizeBuildingFacilities && (
+            <button
+              type="button"
+              onClick={() => onCustomizeBuildingFacilities(selectedBuildingId)}
+              className="px-3 py-2 bg-purple-700 hover:bg-purple-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              <span>تخصيص أعداد المرافق لـ {selectedBuildingId}</span>
+            </button>
+          )}
           {saveStatus === 'cloud_synced' && (
             <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200 flex items-center gap-1.5 animate-in fade-in">
               <Cloud className="w-4 h-4 text-emerald-600" />
@@ -173,20 +212,20 @@ export const BuildingStructureEditor: React.FC = () => {
         </div>
 
         {/* Floors Count Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-bold text-slate-700">إجمالي عدد الأدوار:</span>
-          <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
-            {[3, 4, 5, 6].map((num) => (
+          <div className="flex flex-wrap items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
+            {[1, 2, 3, 4, 5, 6, 7, 8].map((num) => (
               <button
                 key={num}
                 onClick={() => handleFloorsCountChange(num)}
-                className={`px-3 py-1 text-xs font-bold rounded-lg transition ${
+                className={`px-2.5 py-1 text-xs font-bold rounded-lg transition ${
                   structure.floorsCount === num
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                {num} أدوار
+                {num}
               </button>
             ))}
           </div>
@@ -198,16 +237,16 @@ export const BuildingStructureEditor: React.FC = () => {
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
             <Layers className="w-4 h-4 text-blue-600" />
-            <span>الأبراج والأجنحة المتاحة في كل دور بالمبنى {selectedBuildingId}:</span>
+            <span>الأجنحة والشقق والمرافق المشتركة المتاحة في كل دور ({selectedBuildingId}):</span>
           </span>
           <span className="text-xs text-slate-500">
-            اضغط على أي برج لتفعيله أو إلغائه في الدور المقابل
+            فعّل أو عطّل أي جناح أو شقة أو نطاق خدمي في كل دور
           </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {Array.from({ length: structure.floorsCount }, (_, i) => i + 1).map((floorNum) => {
-            const activeTowers = structure.floorTowers[floorNum] || [1, 2, 3, 4];
+            const activeZones = getActiveZonesForFloor(structure, floorNum);
             const isFloor5 = floorNum === 5;
 
             return (
@@ -231,37 +270,41 @@ export const BuildingStructureEditor: React.FC = () => {
                     )}
                   </div>
                   <span className="text-xs font-mono font-bold text-slate-500">
-                    {activeTowers.length} أجنحة نشطة
+                    {activeZones.length} نطاق نشط
                   </span>
                 </div>
 
-                {/* 4 Wings Selector */}
-                <div className="grid grid-cols-2 gap-2">
-                  {[1, 2, 3, 4].map((towerId) => {
-                    const isActive = activeTowers.includes(towerId);
+                {/* Residential Wings / Apartments + Common Zones */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  {ALL_STANDARD_ZONE_IDS.map((zoneId) => {
+                    const isActive = activeZones.includes(zoneId);
+                    const isSpecial = zoneId >= 5;
 
                     return (
                       <button
-                        key={towerId}
-                        onClick={() => handleToggleTower(floorNum, towerId)}
-                        className={`p-2.5 rounded-xl border text-right transition flex items-center justify-between ${
+                        key={zoneId}
+                        type="button"
+                        onClick={() => handleToggleZone(floorNum, zoneId)}
+                        className={`p-2 rounded-xl border text-right transition flex items-center justify-between gap-1 ${
                           isActive
-                            ? 'bg-blue-50 border-blue-400 text-blue-900 font-bold'
+                            ? isSpecial
+                              ? 'bg-purple-50 border-purple-400 text-purple-900 font-bold'
+                              : 'bg-blue-50 border-blue-400 text-blue-900 font-bold'
                             : 'bg-slate-50 border-slate-200 text-slate-400'
                         }`}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                           {isActive ? (
-                            <CheckSquare className="w-4 h-4 text-blue-600 shrink-0" />
+                            <CheckSquare className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                           ) : (
-                            <Square className="w-4 h-4 text-slate-300 shrink-0" />
+                            <Square className="w-3.5 h-3.5 text-slate-300 shrink-0" />
                           )}
-                          <span className="text-xs">
-                            {floorNum === 1 && towerId === 4 ? 'شقة 1 و 2' : `جناح ${towerId}`}
+                          <span className="text-[11px]">
+                            {getZoneNameAr(zoneId, true)}
                           </span>
                         </div>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200">
-                          W{towerId}
+                        <span className="text-[10px] font-mono px-1 py-0.5 rounded bg-white border border-slate-200 shrink-0">
+                          W{zoneId}
                         </span>
                       </button>
                     );

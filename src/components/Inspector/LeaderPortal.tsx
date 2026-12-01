@@ -11,9 +11,7 @@ import {
 import {
   BATHROOM_CATEGORY_CONFIG,
   loadActiveFacilityCategories,
-  addNewFacilityItem,
   addNewFacilityCategory,
-  getZonesForFloor,
   getZoneNameAr,
   inferStandardFixtureCodeFromArabicName,
 } from '../../config/facilityTemplates';
@@ -21,7 +19,16 @@ import { FixtureCard } from './FixtureCard';
 import { EvaluationGateModal } from './EvaluationGateModal';
 import { calculateWingHealth, getScoreColor } from '../../utils/healthScore';
 import { saveEvaluation } from '../../services/firestoreService';
-import { getBuildingStructure } from '../../utils/buildingStructureStore';
+import {
+  getBuildingStructure,
+  saveBuildingStructure,
+} from '../../utils/buildingStructureStore';
+import {
+  countBuildingOverrides,
+  getActiveZonesForFloor,
+  resolveFacilityTemplatesForLocation,
+  setBuildingFixtureOverride,
+} from '../../utils/facilityResolver';
 import { TimelineViewer } from '../Timeline/TimelineViewer';
 import {
   ShieldCheck,
@@ -151,10 +158,9 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
   }, [currentBuilding.id, structureVersion]);
 
   const floorsCount = structure.floorsCount || currentBuilding.floorsCount || 5;
-  const activeTowers = structure.floorTowers[selectedFloor] || [1, 2, 3, 4];
   const availableZones = React.useMemo(
-    () => getZonesForFloor(selectedFloor, activeTowers),
-    [selectedFloor, activeTowers]
+    () => getActiveZonesForFloor(structure, selectedFloor),
+    [structure, selectedFloor]
   );
 
   React.useEffect(() => {
@@ -243,27 +249,37 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
     return `${yyyy}/${mm}/${dd} - ${hh}:${min}`;
   };
 
-  // Categories available in the selected zone (e.g. Roof/Corridors only show ZNE & CLN)
+  // Categories available in the selected zone (resolved per building, floor & zone)
   const availableCategoriesForZone = React.useMemo(() => {
-    const filtered = categories.filter((cat) => {
-      const tmpls = cat.wingTemplates[selectedWing];
-      if (Array.isArray(tmpls)) {
-        return tmpls.length > 0;
-      }
-      return (cat.wingTemplates[1] || []).length > 0;
-    });
+    const filtered = categories.filter(
+      (cat) =>
+        resolveFacilityTemplatesForLocation({
+          category: cat,
+          floor: selectedFloor,
+          wingId: selectedWing,
+          structure,
+        }).length > 0
+    );
     return filtered.length > 0 ? filtered : categories;
-  }, [categories, selectedWing]);
+  }, [categories, selectedFloor, selectedWing, structure]);
 
   const activeCategory =
     availableCategoriesForZone.find((cat) => cat.code === selectedCategoryCode) ||
     availableCategoriesForZone[0] ||
     BATHROOM_CATEGORY_CONFIG;
 
-  const wingTemplates =
-    activeCategory.wingTemplates[selectedWing] !== undefined
-      ? activeCategory.wingTemplates[selectedWing]
-      : activeCategory.wingTemplates[1] || [];
+  const wingTemplates = React.useMemo(
+    () =>
+      resolveFacilityTemplatesForLocation({
+        category: activeCategory,
+        floor: selectedFloor,
+        wingId: selectedWing,
+        structure,
+      }),
+    [activeCategory, selectedFloor, selectedWing, structure]
+  );
+
+  const buildingOverridesCount = countBuildingOverrides(structure);
 
   const currentSectorEvals = evaluations.filter(
     (e) =>
@@ -324,8 +340,8 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
     onRefreshEvaluations();
   };
 
-  // Super Simple Quick Add Handler (Maps Arabic name to semantic code — never generates gibberish FX***)
-  const handleQuickAddSubmit = (e: React.FormEvent) => {
+  // Scoped Quick Add Handler (Scopes custom items to current building so other 33 buildings are untouched)
+  const handleQuickAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (quickAddMode === 'item') {
       if (!newItemNameAr.trim()) return;
@@ -333,20 +349,34 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
         newItemNameAr.trim(),
         activeCategory.code
       );
-      const updated = addNewFacilityItem({
+      const countVal = Math.max(1, Math.min(20, Number(newItemCount) || 1));
+      const updatedStruct = setBuildingFixtureOverride(structure, {
+        scope: applyToAllWings ? 'building' : 'zone',
+        floor: selectedFloor,
+        wingId: selectedWing,
         categoryCode: activeCategory.code,
-        nameAr: newItemNameAr.trim(),
-        typeCode: inferred.code,
-        count: Math.max(1, Math.min(20, Number(newItemCount) || 1)),
-        wings: applyToAllWings ? [1, 2, 3, 4] : [selectedWing],
+        override: {
+          typeCode: inferred.code,
+          count: countVal,
+          nameAr: newItemNameAr.trim(),
+          nameEn: inferred.nameEn,
+          isCustomAdded: true,
+        },
       });
-      setCategories([...updated]);
+      await saveBuildingStructure(currentBuilding.id, updatedStruct, true);
+      setStructureVersion((v) => v + 1);
       setNewItemNameAr('');
       setNewItemCount(1);
       setShowQuickAddModal(false);
     } else {
       if (!newCatNameAr.trim()) return;
-      const autoCatCode = 'ZNE';
+      const existingCodes = new Set(categories.map((c) => c.code.toUpperCase()));
+      let idx = 1;
+      let autoCatCode = 'CT1';
+      while (existingCodes.has(autoCatCode)) {
+        idx++;
+        autoCatCode = `CT${idx}`;
+      }
       const updated = addNewFacilityCategory({
         code: autoCatCode,
         nameAr: newCatNameAr.trim(),
@@ -827,21 +857,28 @@ export const LeaderPortal: React.FC<LeaderPortalProps> = ({
               </div>
 
               {!isReadOnly && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isLockedByGate) {
-                      setShowGateModal(true);
-                      return;
-                    }
-                    setQuickAddMode('item');
-                    setShowQuickAddModal(true);
-                  }}
-                  className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold flex items-center gap-1 shrink-0 transition"
-                >
-                  <Plus className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>إضافة مرفق</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isAdmin && buildingOverridesCount > 0 && (
+                    <span className="px-2 py-1 rounded-lg bg-purple-50 text-purple-800 border border-purple-200 text-[11px] font-bold">
+                      {buildingOverridesCount} تخصيص
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isLockedByGate) {
+                        setShowGateModal(true);
+                        return;
+                      }
+                      setQuickAddMode('item');
+                      setShowQuickAddModal(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold flex items-center gap-1 shrink-0 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>إضافة مرفق</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>

@@ -38,11 +38,6 @@ import {
 import { formatStandardDate } from '../../utils/imageCompressor';
 import {
   loadActiveFacilityCategories,
-  addNewFacilityItem,
-  removeFacilityItem,
-  addNewFacilityCategory,
-  removeFacilityCategory,
-  DEFECT_TAGS,
 } from '../../config/facilityTemplates';
 import {
   Sliders,
@@ -57,10 +52,7 @@ import {
   FileText,
   Eye,
   RefreshCw,
-  Plus,
-  Trash2,
   Layers,
-  FolderPlus,
   Cloud,
   CheckCircle2,
   AlertTriangle,
@@ -78,6 +70,7 @@ import {
 import { BuildingStructureEditor } from './BuildingStructureEditor';
 import { CampusMapEditor } from './CampusMapEditor';
 import { DataManagementTab } from './DataManagementTab';
+import { FacilityCustomizationManager } from './FacilityCustomizationManager';
 
 interface AdminPanelProps {
   featureFlags: AdminFeatureFlags;
@@ -240,34 +233,15 @@ service cloud.firestore {
   }
 };`;
 
-  // Facilities Management States
-  const [categories, setCategories] = useState(loadActiveFacilityCategories());
-  const [selectedCategoryCode, setSelectedCategoryCode] = useState<string>('BTH');
-  const [isAddingFixture, setIsAddingFixture] = useState(false);
-  const [isAddingCategory, setIsAddingCategory] = useState(false);
+  const [customFacilityBuildingId, setCustomFacilityBuildingId] = useState<string>('B05');
 
   React.useEffect(() => {
-    const handleFacilitiesUpdate = () => setCategories(loadActiveFacilityCategories());
     const handleLogsUpdate = () => setLogs(getAuditLogs());
-    window.addEventListener('hostels-facilities-updated', handleFacilitiesUpdate);
     window.addEventListener('hostels_audit_logs_updated', handleLogsUpdate);
     return () => {
-      window.removeEventListener('hostels-facilities-updated', handleFacilitiesUpdate);
       window.removeEventListener('hostels_audit_logs_updated', handleLogsUpdate);
     };
   }, []);
-
-  // New Category Form States
-  const [newCategoryName, setNewCategoryName] = useState('');
-  const [newCategoryCode, setNewCategoryCode] = useState('');
-  const [newCategoryDesc, setNewCategoryDesc] = useState('');
-
-  // New Fixture Form States
-  const [newFixtureName, setNewFixtureName] = useState('');
-  const [newFixtureCode, setNewFixtureCode] = useState('');
-  const [newFixtureCount, setNewFixtureCount] = useState<number>(1);
-  const [selectedWings, setSelectedWings] = useState<number[]>([1, 2, 3, 4]);
-  const [selectedDefects, setSelectedDefects] = useState<string[]>(['broken', 'leak', 'rust']);
 
   const toggleFeature = (key: keyof AdminFeatureFlags) => {
     const nextFlags = {
@@ -289,118 +263,6 @@ service cloud.firestore {
     const authData = impersonateBuildingLeader(buildingId);
     onImpersonateLeader(authData);
   };
-
-  const handleAddFixtureSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newFixtureName.trim() || !newFixtureCode.trim()) return;
-
-    const updated = addNewFacilityItem({
-      categoryCode: selectedCategoryCode,
-      nameAr: newFixtureName.trim(),
-      typeCode: newFixtureCode.trim().toUpperCase(),
-      count: Number(newFixtureCount) || 1,
-      wings: selectedWings,
-      defaultDefectTags: selectedDefects,
-    });
-
-    setCategories([...updated]);
-    logAuditEvent({
-      actorName: 'المشرف العام',
-      actorRole: 'admin',
-      buildingId: 'ALL',
-      action: 'feature_toggled',
-      details: `تمت إضافة مرفق جديد للاستمارة: ${newFixtureName} (${newFixtureCode.toUpperCase()})`,
-    });
-
-    // Reset Form
-    setNewFixtureName('');
-    setNewFixtureCode('');
-    setNewFixtureCount(1);
-    setIsAddingFixture(false);
-    setLogs(getAuditLogs());
-  };
-
-  const handleDeleteFixture = (categoryCode: string, typeCode: string, nameAr: string) => {
-    if (confirm(`هل أنت متأكد من حذف مرفق "${nameAr}" من الاستمارة؟`)) {
-      const updated = removeFacilityItem(categoryCode, typeCode);
-      setCategories([...updated]);
-      logAuditEvent({
-        actorName: 'المشرف العام',
-        actorRole: 'admin',
-        buildingId: 'ALL',
-        action: 'feature_toggled',
-        details: `تم حذف مرفق: ${nameAr} (${typeCode})`,
-      });
-      setLogs(getAuditLogs());
-    }
-  };
-
-  const handleAddCategorySubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newCategoryName.trim() || !newCategoryCode.trim()) return;
-
-    const code = newCategoryCode.trim().toUpperCase();
-    const updated = addNewFacilityCategory({
-      code,
-      nameAr: newCategoryName.trim(),
-      descriptionAr: newCategoryDesc.trim() || newCategoryName.trim(),
-    });
-
-    setCategories([...updated]);
-    setSelectedCategoryCode(code);
-    setIsAddingCategory(false);
-    setNewCategoryName('');
-    setNewCategoryCode('');
-    setNewCategoryDesc('');
-
-    logAuditEvent({
-      actorName: 'المشرف العام',
-      actorRole: 'admin',
-      buildingId: 'ALL',
-      action: 'feature_toggled',
-      details: `تم إنشاء تصنيف مرافق جديد: ${newCategoryName} (${code})`,
-    });
-    setLogs(getAuditLogs());
-  };
-
-  const handleDeleteCategory = (catCode: string, catName: string) => {
-    if (confirm(`هل أنت متأكد من حذف تصنيف "${catName}" بالكامل؟`)) {
-      const updated = removeFacilityCategory(catCode);
-      setCategories([...updated]);
-      if (selectedCategoryCode === catCode) {
-        setSelectedCategoryCode(updated[0]?.code || 'BTH');
-      }
-      logAuditEvent({
-        actorName: 'المشرف العام',
-        actorRole: 'admin',
-        buildingId: 'ALL',
-        action: 'feature_toggled',
-        details: `تم حذف تصنيف مرافق: ${catName} (${catCode})`,
-      });
-      setLogs(getAuditLogs());
-    }
-  };
-
-  const toggleWingSelection = (wingId: number) => {
-    if (selectedWings.includes(wingId)) {
-      if (selectedWings.length > 1) {
-        setSelectedWings(selectedWings.filter((w) => w !== wingId));
-      }
-    } else {
-      setSelectedWings([...selectedWings, wingId].sort());
-    }
-  };
-
-  const toggleDefectSelection = (defectId: string) => {
-    if (selectedDefects.includes(defectId)) {
-      setSelectedDefects(selectedDefects.filter((d) => d !== defectId));
-    } else {
-      setSelectedDefects([...selectedDefects, defectId]);
-    }
-  };
-
-  const activeCategory =
-    categories.find((c) => c.code === selectedCategoryCode) || categories[0];
 
   const filteredLeaders = BUILDING_LEADER_ACCOUNTS.filter(
     (acc) =>
@@ -762,352 +624,9 @@ service cloud.firestore {
         </div>
       )}
 
-      {/* TAB 2: Facilities & Fixtures Management (NEW) */}
+      {/* TAB 2: Facilities & Fixtures Management (Full Per-Building & Global Editor) */}
       {activeTab === 'facilities' && (
-        <div className="flex flex-col gap-5">
-          {/* Header & Category Switcher */}
-          <div className="flex flex-col gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-bold text-slate-700">أقسام المرافق:</span>
-                <div className="flex gap-1.5 flex-wrap">
-                  {categories.map((c) => (
-                    <div
-                      key={c.code}
-                      className={`inline-flex items-center rounded-xl text-xs font-bold transition border ${
-                        selectedCategoryCode === c.code
-                          ? 'bg-blue-600 text-white border-blue-600'
-                          : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
-                      }`}
-                    >
-                      <button
-                        onClick={() => setSelectedCategoryCode(c.code)}
-                        className="px-3 py-1.5"
-                      >
-                        {c.nameAr} ({c.code})
-                      </button>
-                      {c.code !== 'BTH' && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteCategory(c.code, c.nameAr);
-                          }}
-                          className={`p-1 pl-2 hover:text-rose-500 transition ${
-                            selectedCategoryCode === c.code ? 'text-blue-200' : 'text-slate-400'
-                          }`}
-                          title="حذف هذا القسم"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  onClick={() => {
-                    setIsAddingCategory(!isAddingCategory);
-                    setIsAddingFixture(false);
-                  }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm border ${
-                    isAddingCategory
-                      ? 'bg-blue-100 text-blue-800 border-blue-300'
-                      : 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600'
-                  }`}
-                >
-                  <FolderPlus className="w-4 h-4" />
-                  <span>{isAddingCategory ? 'إغلاق' : 'إضافة قسم مرافق جديد'}</span>
-                </button>
-
-                <button
-                  onClick={() => {
-                    setIsAddingFixture(!isAddingFixture);
-                    setIsAddingCategory(false);
-                  }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm border ${
-                    isAddingFixture
-                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                      : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                  }`}
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{isAddingFixture ? 'إغلاق' : 'إضافة مرفق / تجهيز تفصيلي'}</span>
-                </button>
-              </div>
-            </div>
-
-            {activeCategory && (
-              <div className="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100 flex items-center justify-between">
-                <div>
-                  <span className="font-bold text-slate-700">وصف القسم النشط: </span>
-                  <span>{activeCategory.descriptionAr || activeCategory.nameAr}</span>
-                </div>
-                <div className="font-mono text-slate-600 font-bold">
-                  رمز القسم: {activeCategory.code}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Form to Add New Category (Expandable) */}
-          {isAddingCategory && (
-            <form
-              onSubmit={handleAddCategorySubmit}
-              className="bg-white p-5 rounded-2xl border-2 border-blue-300 shadow-md flex flex-col gap-4 text-xs"
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-                  <FolderPlus className="w-4 h-4 text-blue-600" />
-                  <span>إنشاء قسم مرافق جديد للاستمارة الميدانية</span>
-                </h3>
-                <span className="text-slate-500">
-                  سيظهر هذا التصنيف فوراً في قائمة فحص رواد المباني
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="flex flex-col gap-1">
-                  <label className="font-bold text-slate-700">اسم قسم المرافق (بالعربية):</label>
-                  <input
-                    type="text"
-                    value={newCategoryName}
-                    onChange={(e) => setNewCategoryName(e.target.value)}
-                    placeholder="مثال: المطابخ المشتركة، صالات المذاكرة، المصاعد..."
-                    required
-                    className="bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-slate-900 focus:bg-white"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label className="font-bold text-slate-700">كود القسم الفريد (رمز المعرّف):</label>
-                  <input
-                    type="text"
-                    value={newCategoryCode}
-                    onChange={(e) => setNewCategoryCode(e.target.value)}
-                    placeholder="مثال: KIT, ACT, ELV, HVAC..."
-                    required
-                    maxLength={4}
-                    className="bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono text-slate-900 uppercase focus:bg-white"
-                  />
-                  <span className="text-[10px] text-slate-500">
-                    رمز المعرف: B14-W1-F1-{newCategoryCode ? newCategoryCode.toUpperCase() : 'CODE'}-...
-                  </span>
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label className="font-bold text-slate-700">وصف القسم والتجهيزات المشمولة:</label>
-                  <input
-                    type="text"
-                    value={newCategoryDesc}
-                    onChange={(e) => setNewCategoryDesc(e.target.value)}
-                    placeholder="مثال: الثلاجات، أفران التسخين، المايكرويف..."
-                    className="bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-slate-900 focus:bg-white"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl transition shadow-sm mt-1 flex items-center justify-center gap-2"
-              >
-                <Check className="w-4 h-4" />
-                <span>حفظ وإنشاء قسم المرافق الجديد</span>
-              </button>
-            </form>
-          )}
-
-          {/* Form to Add New Fixture (Expandable) */}
-          {isAddingFixture && (
-            <form
-              onSubmit={handleAddFixtureSubmit}
-              className="bg-white p-5 rounded-2xl border-2 border-emerald-200 shadow-md flex flex-col gap-4 text-xs"
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                <h3 className="font-bold text-slate-900 text-sm">
-                  إضافة مرفق جديد إلى {activeCategory.nameAr}
-                </h3>
-                <span className="text-slate-500">
-                  سيظهر هذا المرفق تلقائياً في استمارة الفحص لرواد المباني
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {/* Fixture Name */}
-                <div className="flex flex-col gap-1">
-                  <label className="font-bold text-slate-700">اسم المرفق باللغة العربية:</label>
-                  <input
-                    type="text"
-                    value={newFixtureName}
-                    onChange={(e) => setNewFixtureName(e.target.value)}
-                    placeholder="مثال: غسالة أوتوماتيكية، مايكرويف، مكيف..."
-                    required
-                    className="bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-slate-900 focus:bg-white"
-                  />
-                </div>
-
-                {/* Fixture Unique Code */}
-                <div className="flex flex-col gap-1">
-                  <label className="font-bold text-slate-700">كود المرفق الفريد (رمز المعرّف):</label>
-                  <input
-                    type="text"
-                    value={newFixtureCode}
-                    onChange={(e) => setNewFixtureCode(e.target.value)}
-                    placeholder="مثال: MIC, REF, WSH, AC..."
-                    required
-                    maxLength={5}
-                    className="bg-slate-50 border border-slate-300 rounded-xl p-2.5 font-mono text-slate-900 uppercase focus:bg-white"
-                  />
-                  <span className="text-[10px] text-slate-500">
-                    سيُستخدم في توليد معرّف المرفق: B01-W1-F1-{activeCategory.code}-
-                    {newFixtureCode ? newFixtureCode.toUpperCase() : 'CODE'}-01
-                  </span>
-                </div>
-
-                {/* Count */}
-                <div className="flex flex-col gap-1">
-                  <label className="font-bold text-slate-700">العدد في كل جناح:</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={newFixtureCount}
-                    onChange={(e) => setNewFixtureCount(Number(e.target.value))}
-                    required
-                    className="bg-slate-50 border border-slate-300 rounded-xl p-2.5 text-slate-900 focus:bg-white"
-                  />
-                </div>
-              </div>
-
-              {/* Target Wings Checkboxes (Strictly labeled by numbers 1 to 4) */}
-              <div className="flex flex-col gap-1.5">
-                <label className="font-bold text-slate-700">الأجنحة التي يتواجد بها المرفق:</label>
-                <div className="flex gap-2">
-                  {[1, 2, 3, 4].map((wId) => {
-                    const isChecked = selectedWings.includes(wId);
-                    return (
-                      <button
-                        key={wId}
-                        type="button"
-                        onClick={() => toggleWingSelection(wId)}
-                        className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 ${
-                          isChecked
-                            ? 'bg-blue-50 border-blue-500 text-blue-700'
-                            : 'bg-slate-50 border-slate-200 text-slate-500'
-                        }`}
-                      >
-                        <Check className={`w-3.5 h-3.5 ${isChecked ? 'opacity-100' : 'opacity-0'}`} />
-                        <span>جناح {wId}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Defect Options */}
-              <div className="flex flex-col gap-1.5">
-                <label className="font-bold text-slate-700">تصنيفات الأعطال الشائعة لهذا المرفق:</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {DEFECT_TAGS.map((defect) => {
-                    const isSelected = selectedDefects.includes(defect.id);
-                    return (
-                      <button
-                        key={defect.id}
-                        type="button"
-                        onClick={() => toggleDefectSelection(defect.id)}
-                        className={`px-2.5 py-1 rounded-lg border text-xs transition ${
-                          isSelected
-                            ? 'bg-amber-100 border-amber-300 text-amber-900 font-bold'
-                            : 'bg-slate-50 border-slate-200 text-slate-600'
-                        }`}
-                      >
-                        <span>{defect.labelAr}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition shadow-sm mt-2 flex items-center justify-center gap-2"
-              >
-                <Check className="w-4 h-4" />
-                <span>حفظ وإضافة المرفق للاستمارة الميدانية لرواد المباني</span>
-              </button>
-            </form>
-          )}
-
-          {/* Current Active Fixtures Table */}
-          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-sm">
-            <div className="p-3 bg-slate-50 border-b border-slate-200 font-bold text-xs text-slate-700">
-              المرافق المسجلة حالياً في ({activeCategory.nameAr}):
-            </div>
-            <table className="w-full text-right text-xs">
-              <thead className="bg-slate-100 text-slate-700 border-b border-slate-200 font-bold">
-                <tr>
-                  <th className="p-3">اسم المرفق</th>
-                  <th className="p-3">الكود الفريد</th>
-                  <th className="p-3">العدد في الجناح</th>
-                  <th className="p-3">الأجنحة المطبقة</th>
-                  <th className="p-3 text-center">إجراء</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-slate-700">
-                {/* Get all unique templates in activeCategory */}
-                {Array.from(
-                  new Set(
-                    Object.values(activeCategory.wingTemplates)
-                      .flat()
-                      .map((t) => t.typeCode)
-                  )
-                ).map((tCode) => {
-                  const sampleTmpl = Object.values(activeCategory.wingTemplates)
-                    .flat()
-                    .find((t) => t.typeCode === tCode);
-                  if (!sampleTmpl) return null;
-
-                  // Find which wings have this fixture
-                  const wingsWithFixture = [1, 2, 3, 4].filter((w) =>
-                    activeCategory.wingTemplates[w]?.some((t) => t.typeCode === tCode)
-                  );
-
-                  return (
-                    <tr key={tCode} className="hover:bg-slate-50">
-                      <td className="p-3 font-bold text-slate-900">{sampleTmpl.nameAr}</td>
-                      <td className="p-3 font-mono text-blue-700 font-bold">{sampleTmpl.typeCode}</td>
-                      <td className="p-3">{sampleTmpl.count} خانات</td>
-                      <td className="p-3">
-                        <div className="flex gap-1">
-                          {wingsWithFixture.map((w) => (
-                            <span
-                              key={w}
-                              className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded text-[11px] font-bold"
-                            >
-                              جناح {w}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="p-3 text-center">
-                        <button
-                          onClick={() =>
-                            handleDeleteFixture(activeCategory.code, tCode, sampleTmpl.nameAr)
-                          }
-                          className="p-1 text-slate-400 hover:text-rose-600 transition"
-                          title="حذف المرفق"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <FacilityCustomizationManager initialBuildingId={customFacilityBuildingId} />
       )}
 
       {/* TAB 3: Leaders & Staff Passwords */}
@@ -1583,7 +1102,14 @@ service cloud.firestore {
       )}
 
       {/* Architecture & Floors / Towers Editor */}
-      {activeTab === 'architecture' && <BuildingStructureEditor />}
+      {activeTab === 'architecture' && (
+        <BuildingStructureEditor
+          onCustomizeBuildingFacilities={(bId) => {
+            setCustomFacilityBuildingId(bId);
+            setActiveTab('facilities');
+          }}
+        />
+      )}
 
       {/* Campus Map & Google Map Coordinates 3D Editor */}
       {activeTab === 'campus_map' && <CampusMapEditor />}
