@@ -33,8 +33,10 @@ import {
 import {
   fetchAllEvaluations,
   subscribeToBuildingEvaluations,
+  subscribeToAllTickets,
   subscribeToGlobalSystemConfig,
   pushLocalSystemConfigsToCloud,
+  mergeEvaluationsMonotonically,
 } from './services/firestoreService';
 import { getBuildingStructure } from './utils/buildingStructureStore';
 import { calculateWingHealth, evaluationHasLeak } from './utils/healthScore';
@@ -223,20 +225,50 @@ export function App() {
   const loadAllEvaluations = async () => {
     const evals = await fetchAllEvaluations();
     const cleanEvals = evals.filter((e) => !e.isDeleted);
-    setAllEvaluations(cleanEvals);
-    updateBuildingsStats(cleanEvals);
+    setAllEvaluations((prev) => {
+      const merged = mergeEvaluationsMonotonically(prev, cleanEvals);
+      updateBuildingsStats(merged);
+      return merged;
+    });
   };
 
+  // Enforce activeView validity synchronously so unauthorized screens can NEVER render
+  const effectiveView: AppViewMode = isViewAuthorized(
+    activeView,
+    isAdmin,
+    auth,
+    maintenanceAuth
+  )
+    ? activeView
+    : maintenanceAuth?.role === 'viewer'
+    ? 'leaders_kpi'
+    : 'campus';
+
+  const leaderPortalBuildingId =
+    !isAdmin && auth ? auth.buildingId : selectedBuildingId;
+  const activeSubscriptionBuildingId =
+    effectiveView === 'leader_portal' ? leaderPortalBuildingId : selectedBuildingId;
+
   useEffect(() => {
-    if (!selectedBuildingId) return;
+    if (!activeSubscriptionBuildingId) return;
     const unsubscribe = subscribeToBuildingEvaluations(
-      selectedBuildingId,
+      activeSubscriptionBuildingId,
       (buildingEvals) => {
         setAllEvaluations((prev) => {
           const others = prev.filter(
-            (e) => e?.buildingId && e.buildingId !== selectedBuildingId && !e.isDeleted
+            (e) =>
+              e?.buildingId &&
+              e.buildingId !== activeSubscriptionBuildingId &&
+              !e.isDeleted
           );
-          const combined = [...others, ...buildingEvals.filter((e) => !e.isDeleted)];
+          const existingForBuilding = prev.filter(
+            (e) => e?.buildingId === activeSubscriptionBuildingId && !e.isDeleted
+          );
+          const mergedBuilding = mergeEvaluationsMonotonically(
+            existingForBuilding,
+            buildingEvals.filter((e) => !e.isDeleted)
+          );
+          const combined = [...others, ...mergedBuilding];
           updateBuildingsStats(combined);
           return combined;
         });
@@ -244,7 +276,27 @@ export function App() {
     );
 
     return () => unsubscribe();
-  }, [selectedBuildingId]);
+  }, [activeSubscriptionBuildingId]);
+
+  // Real-time campus-wide ticket listener so leader confirmations & maintenance updates sync immediately
+  useEffect(() => {
+    const shouldListenToAllTickets =
+      effectiveView === 'maintenance_portal' ||
+      effectiveView === 'leader_portal' ||
+      isAdmin ||
+      !!maintenanceAuth;
+    if (!shouldListenToAllTickets) return;
+
+    const unsubscribe = subscribeToAllTickets((liveTickets) => {
+      setAllEvaluations((prev) => {
+        const merged = mergeEvaluationsMonotonically(prev, liveTickets);
+        updateBuildingsStats(merged);
+        return merged;
+      });
+    });
+
+    return () => unsubscribe();
+  }, [effectiveView, isAdmin, maintenanceAuth]);
 
   const updateBuildingsStats = (evals: FixtureEvaluation[]) => {
     setBuildings((prev) =>
@@ -384,21 +436,6 @@ export function App() {
             e.maintenanceTicket?.status === 'pending_evaluation'
         ).length
       : 0;
-
-  // Enforce activeView validity synchronously so unauthorized screens can NEVER render
-  const effectiveView: AppViewMode = isViewAuthorized(
-    activeView,
-    isAdmin,
-    auth,
-    maintenanceAuth
-  )
-    ? activeView
-    : isViewerRole
-    ? 'leaders_kpi'
-    : 'campus';
-
-  const leaderPortalBuildingId =
-    !isAdmin && auth ? auth.buildingId : selectedBuildingId;
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col font-sans">

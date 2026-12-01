@@ -76,7 +76,8 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
     }
   }, [initialTicketId, pendingTickets]);
 
-  const currentItem = pendingTickets[currentIndex] || pendingTickets[0];
+  const safeIndex = Math.min(currentIndex, Math.max(0, pendingTickets.length - 1));
+  const currentItem = pendingTickets[safeIndex] || pendingTickets[0];
   const currentFacilityInfo = currentItem ? resolveFixtureDisplayName(currentItem) : { nameAr: 'مرفق', code: 'GEN' };
 
   // Conversation History ("سجل المحادثة") State
@@ -442,7 +443,7 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
 
     setIsSubmitting(true);
     try {
-      await evaluateClosedTicket(currentItem, {
+      const res = await evaluateClosedTicket(currentItem, {
         isFixed,
         rating: isFixed ? rating : Math.min(rating, 2),
         feedback,
@@ -450,6 +451,23 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
         leaderName,
         ksuEvaluationConfirmed: isFixed ? ksuConfirmed : false,
       });
+
+      if (!res.success) {
+        alert(
+          res.cloudError ||
+            'تعذر حفظ اعتماد البلاغ. يرجى التحقق من تسجيل الدخول والمحاولة مجدداً.'
+        );
+        return;
+      }
+
+      if (!res.cloudSynced) {
+        alert(
+          `تعذر إرسال الاعتماد إلى السحابة (${
+            res.cloudError || 'خطأ اتصال'
+          }). يرجى التأكد من الاتصال بالإنترنت وإعادة المحاولة حتى يظهر الاعتماد لقسم الصيانة.`
+        );
+        return;
+      }
 
       // Reset form for next pending ticket if any
       setFeedback('');
@@ -459,6 +477,9 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
       setIsFixed(true);
       setCurrentIndex(0);
       onEvaluated();
+      if (pendingTickets.length <= 1) {
+        onClose?.();
+      }
     } catch {
       alert('حدث خطأ أثناء حفظ تقييم الخدمة');
     } finally {
@@ -528,7 +549,7 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
               </div>
 
               <span className="text-[11px] font-bold text-slate-600">
-                بلاغ {currentIndex + 1} من {pendingTickets.length}
+                بلاغ {safeIndex + 1} من {pendingTickets.length}
               </span>
             </div>
 
@@ -541,7 +562,7 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
                 <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-0.5">
                   {pendingTickets.map((item, idx) => {
                     const fac = resolveFixtureDisplayName(item);
-                    const isSelected = idx === currentIndex;
+                    const isSelected = idx === safeIndex;
                     return (
                       <button
                         key={item.id}

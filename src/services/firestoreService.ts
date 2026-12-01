@@ -14,6 +14,7 @@ import {
   query,
   where,
   onSnapshot,
+  runTransaction,
 } from 'firebase/firestore';
 import { db } from './dataConnector';
 import {
@@ -29,6 +30,7 @@ import {
   FacilityMediaMeta,
   FacilityMediaVaultDoc,
   MaintenanceTicketInfo,
+  MaintenanceTicketStatus,
 } from '../types/hostel';
 import {
   resolveEvaluationDepartment,
@@ -56,12 +58,29 @@ import {
   SAFE_FIRESTORE_INDEX_ENTRIES,
   MAX_SINGLE_FILE_BASE64_BYTES,
 } from '../utils/imageCompressor';
+import {
+  pickNewerEvaluation,
+  mergeEvaluationsMonotonically,
+  patchSingleBuildingInIndexShard,
+  detectDriftedIndexBuildings,
+  preventTicketStatusRegression,
+  buildQuotaSafeLocalCacheSnapshot,
+} from '../utils/evaluationSyncEngine';
+
+export { pickNewerEvaluation, mergeEvaluationsMonotonically };
 
 export const EVALUATIONS_COLLECTION = 'evaluations';
 export const LOCAL_STORAGE_KEY = 'hostels_eval_local_cache';
 export const CAMPUS_LIGHT_INDEX_DOC_ID = 'GLOBAL_CAMPUS_LIGHT_INDEX';
 export const CAMPUS_LIGHT_INDEX_SCHEMA_VERSION = 3;
 export const MEDIA_DOC_PREFIX = 'MEDIA_';
+export const ALL_TICKET_STATUSES: MaintenanceTicketStatus[] = [
+  'open',
+  'in_progress',
+  'pending_evaluation',
+  'reopened',
+  'verified_closed',
+];
 
 // ----------------------------------------------------------------------------
 // In-Memory Caches & On-Demand Media Vault LRU (Prevents OOM on Old Devices)
@@ -69,9 +88,10 @@ export const MEDIA_DOC_PREFIX = 'MEDIA_';
 const MAX_LRU_MEDIA_CACHE_ENTRIES = 24;
 const mediaVaultLruCache = new Map<string, FacilityMediaVaultDoc>();
 const migratedLegacyIds = new Set<string>();
+const buildingToShardIdCache = new Map<string, string>();
 let memoryEvalCache: Record<string, FixtureEvaluation> | null = null;
 let isBackgroundMigrationRunning = false;
-let hasHydratedCampusCache = false;
+let isIndexRepairRunning = false;
 
 export function getMediaVaultFromLru(fixtureId: string): FacilityMediaVaultDoc | undefined {
   if (!fixtureId) return undefined;
@@ -331,46 +351,6 @@ export function stripHeavyMediaFromEvaluation(data: any): FixtureEvaluation {
   return copy as FixtureEvaluation;
 }
 
-/**
- * Monotonic timestamp-aware conflict resolver:
- * Never allows a stale index or delayed snapshot to overwrite a newer local/remote evaluation
- * (e.g., right after adding a Maximo number or closing a ticket), while preserving fuller history arrays.
- */
-export function pickNewerEvaluation(
-  existing: FixtureEvaluation | undefined,
-  incoming: FixtureEvaluation
-): FixtureEvaluation {
-  if (!existing) return incoming;
-  const existingTs = existing.updatedAt ? Date.parse(existing.updatedAt) : 0;
-  const incomingTs = incoming.updatedAt ? Date.parse(incoming.updatedAt) : 0;
-
-  const winner =
-    Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs
-      ? existing
-      : incoming;
-  const loser = winner === existing ? incoming : existing;
-
-  // Preserve longer history array if winner came from the compact index (which slices history to 5 items)
-  if (Array.isArray(loser.history) && loser.history.length > (winner.history?.length || 0)) {
-    const byId = new Map<string, FacilityHistoryEvent>();
-    for (const h of winner.history || []) {
-      if (h && h.id) byId.set(h.id, h);
-    }
-    for (const h of loser.history) {
-      if (h && h.id && !byId.has(h.id)) byId.set(h.id, h);
-    }
-    const mergedHist = Array.from(byId.values())
-      .sort((a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || ''))
-      .slice(0, 25);
-    return {
-      ...winner,
-      history: mergedHist,
-    };
-  }
-
-  return winner;
-}
-
 export interface CloudSaveResult {
   success: boolean;
   cloudSynced: boolean;
@@ -487,6 +467,24 @@ export function sanitizeEvaluationRecord(data: any): FixtureEvaluation {
   return stripHeavyMediaFromEvaluation(data);
 }
 
+function persistCacheToLocalStorage(
+  cache: Record<string, FixtureEvaluation>,
+  priorityBuildingId?: string
+): void {
+  const snapshot = buildQuotaSafeLocalCacheSnapshot(cache, 3_200_000, priorityBuildingId);
+  try {
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Fallback tighter budget if other browser keys occupy localStorage space (retains 100% of tickets)
+    const fallbackSnapshot = buildQuotaSafeLocalCacheSnapshot(cache, 1_500_000, priorityBuildingId);
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(fallbackSnapshot));
+    } catch (err) {
+      console.warn('LocalStorage quota persist failed:', err);
+    }
+  }
+}
+
 export function saveToLocalCache(evaluation: FixtureEvaluation): void {
   if (
     !evaluation ||
@@ -504,7 +502,7 @@ export function saveToLocalCache(evaluation: FixtureEvaluation): void {
     const slim = stripHeavyMediaFromEvaluation(evaluation);
     cache[slim.id] = pickNewerEvaluation(cache[slim.id], slim);
     memoryEvalCache = cache;
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(cache));
+    persistCacheToLocalStorage(cache, slim.buildingId);
   } catch (err) {
     console.warn('LocalStorage save failed:', err);
   }
@@ -555,7 +553,7 @@ export function saveBatchToLocalCache(
 
     if (changed) {
       memoryEvalCache = cache;
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(cache));
+      persistCacheToLocalStorage(cache);
     }
   } catch (err) {
     console.warn('LocalStorage batch save failed:', err);
@@ -569,7 +567,7 @@ export function removeFromLocalCache(id: string): void {
     if (cache[id]) {
       delete cache[id];
       memoryEvalCache = cache;
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(cache));
+      persistCacheToLocalStorage(cache);
     }
   } catch (err) {
     console.warn('LocalStorage remove failed:', err);
@@ -701,11 +699,14 @@ function appendFacilityHistoryEvent(
  */
 function toCompactIndexEntry(evaluation: FixtureEvaluation): FixtureEvaluation {
   const slim = stripHeavyMediaFromEvaluation(evaluation);
+  const isTicketOrIssue =
+    slim.maintenanceTicket != null || slim.status !== 'operational';
+  const histLimit = isTicketOrIssue ? 5 : 1;
   return {
     ...slim,
     mediaMeta: slim.mediaMeta ? slim.mediaMeta.slice(0, 8) : undefined,
     history: slim.history
-      ? slim.history.slice(0, 5).map((h) => ({
+      ? slim.history.slice(0, histLimit).map((h) => ({
           ...h,
           mediaMeta: h.mediaMeta ? h.mediaMeta.slice(0, 4) : undefined,
         }))
@@ -808,13 +809,21 @@ async function readCampusLightIndexSharded(): Promise<{
       : [];
 
   const allShards = [
-    primaryData,
-    ...overflowSnaps.filter((s) => s.exists()).map((s) => s.data()!),
+    { id: CAMPUS_LIGHT_INDEX_DOC_ID, data: primaryData },
+    ...overflowSnaps
+      .filter((s) => s.exists())
+      .map((s) => ({ id: s.id, data: s.data()! })),
   ];
 
   const byId = new Map<string, FixtureEvaluation>();
   for (const shard of allShards) {
-    const items = extractEvaluationsFromIndexShardData(shard);
+    if (shard.data?.buildingPacks && typeof shard.data.buildingPacks === 'object') {
+      for (const packKey of Object.keys(shard.data.buildingPacks)) {
+        const bId = packKey.split('__')[0].toUpperCase();
+        if (bId) buildingToShardIdCache.set(bId, shard.id);
+      }
+    }
+    const items = extractEvaluationsFromIndexShardData(shard.data);
     for (const item of items) {
       byId.set(item.id, pickNewerEvaluation(byId.get(item.id), item));
     }
@@ -971,6 +980,13 @@ async function writeCampusLightIndexSharded(
     )
   );
 
+  for (const shard of shards) {
+    for (const packKey of Object.keys(shard.buildingPacks || {})) {
+      const bId = packKey.split('__')[0].toUpperCase();
+      if (bId) buildingToShardIdCache.set(bId, shard.id);
+    }
+  }
+
   // Clean up any old overflow shards beyond totalParts (e.g. PART_2..PART_5 if no longer needed)
   for (let stalePart = totalParts + 1; stalePart <= totalParts + 3; stalePart++) {
     try {
@@ -982,32 +998,176 @@ async function writeCampusLightIndexSharded(
 }
 
 /**
- * Updates the global lightweight index after saving a single evaluation (e.g. Maximo number or inspection).
- * Automatically hydrates from any existing cloud index first if local cache hasn't been hydrated yet,
- * and writes a clean Schema V3 document without `evaluationsMap` so Firestore never throws
- * `too many index entries for entity /evaluations/GLOBAL_CAMPUS_LIGHT_INDEX`.
+ * Surgically updates ONLY the affected building pack(s) inside their owning index shard(s)
+ * via Firestore `runTransaction`. Never overwrites other buildings' packs and never uses stale local
+ * cache to overwrite remote shards. Falls back to fresh-cloud-merged sharding only for brand-new
+ * buildings or when a shard exceeds safe size limits.
+ */
+async function syncEvaluationsBatchToCampusLightIndex(
+  updates: FixtureEvaluation[],
+  secretCode: string,
+  nowIso: string
+): Promise<void> {
+  if (!secretCode || !Array.isArray(updates) || updates.length === 0) return;
+
+  const cleanUpdates = updates.filter(
+    (u) =>
+      u &&
+      u.id &&
+      u.buildingId &&
+      !u.isDeleted &&
+      !u.id.startsWith(MEDIA_DOC_PREFIX) &&
+      !u.id.startsWith(CAMPUS_LIGHT_INDEX_DOC_ID) &&
+      u.id !== CAMPUS_MAP_CONFIG_DOC_ID &&
+      u.buildingId !== 'MEDIA_VAULT' &&
+      u.buildingId !== 'CAMPUS_GLOBAL'
+  );
+  if (cleanUpdates.length === 0) return;
+
+  const updatesByBuilding = new Map<string, FixtureEvaluation[]>();
+  for (const ev of cleanUpdates) {
+    saveToLocalCache(ev);
+    const bId = ev.buildingId.toUpperCase();
+    const list = updatesByBuilding.get(bId) || [];
+    list.push(ev);
+    updatesByBuilding.set(bId, list);
+  }
+
+  const primaryRef = doc(db, EVALUATIONS_COLLECTION, CAMPUS_LIGHT_INDEX_DOC_ID);
+  const primarySnap = await getDoc(primaryRef);
+
+  if (!primarySnap.exists()) {
+    const merged = mergeEvaluationsMonotonically(
+      Object.values(getLocalCache()).filter((e) => e && !e.isDeleted),
+      cleanUpdates
+    );
+    await writeCampusLightIndexSharded(merged, secretCode, nowIso);
+    return;
+  }
+
+  const primaryData = primarySnap.data() || {};
+  const isV3 =
+    primaryData.schemaVersion === CAMPUS_LIGHT_INDEX_SCHEMA_VERSION &&
+    Boolean(primaryData.buildingPacks) &&
+    !('evaluationsMap' in primaryData);
+
+  if (!isV3) {
+    const freshCloud = await readCampusLightIndexSharded();
+    const merged = mergeEvaluationsMonotonically(freshCloud.evaluations, cleanUpdates);
+    await writeCampusLightIndexSharded(merged, secretCode, nowIso);
+    return;
+  }
+
+  // Record primary pack -> shard mapping
+  for (const packKey of Object.keys(primaryData.buildingPacks || {})) {
+    const bId = packKey.split('__')[0].toUpperCase();
+    if (bId) buildingToShardIdCache.set(bId, CAMPUS_LIGHT_INDEX_DOC_ID);
+  }
+
+  const overflowIds: string[] = Array.isArray(primaryData.overflowDocIds)
+    ? primaryData.overflowDocIds
+    : [];
+
+  // Discover shard mappings for any unmapped target building
+  const missingBuildings = Array.from(updatesByBuilding.keys()).filter(
+    (bId) => !buildingToShardIdCache.has(bId)
+  );
+  if (missingBuildings.length > 0 && overflowIds.length > 0) {
+    const overflowSnaps = await Promise.all(
+      overflowIds.map((oid) => getDoc(doc(db, EVALUATIONS_COLLECTION, oid)))
+    );
+    for (const snap of overflowSnaps) {
+      if (!snap.exists()) continue;
+      const sData = snap.data() || {};
+      for (const packKey of Object.keys(sData.buildingPacks || {})) {
+        const bId = packKey.split('__')[0].toUpperCase();
+        if (bId) buildingToShardIdCache.set(bId, snap.id);
+      }
+    }
+  }
+
+  // Group updates by target shardId
+  const updatesByShard = new Map<string, FixtureEvaluation[]>();
+  const unmappedUpdates: FixtureEvaluation[] = [];
+
+  for (const [bId, list] of updatesByBuilding.entries()) {
+    const targetShardId = buildingToShardIdCache.get(bId);
+    if (targetShardId) {
+      const sList = updatesByShard.get(targetShardId) || [];
+      sList.push(...list);
+      updatesByShard.set(targetShardId, sList);
+    } else {
+      unmappedUpdates.push(...list);
+    }
+  }
+
+  const fallbackRebuildUpdates: FixtureEvaluation[] = [...unmappedUpdates];
+
+  for (const [shardId, shardUpdates] of updatesByShard.entries()) {
+    const shardRef = doc(db, EVALUATIONS_COLLECTION, shardId);
+    let needsFullRebuild = false;
+
+    await runTransaction(db, async (tx) => {
+      const shardSnap = await tx.get(shardRef);
+      if (!shardSnap.exists()) {
+        needsFullRebuild = true;
+        return;
+      }
+      const freshShardData = shardSnap.data() || {};
+      const patched = patchSingleBuildingInIndexShard(
+        freshShardData,
+        shardUpdates,
+        toCompactIndexEntry
+      );
+      if (patched.unresolvedIds.length > 0) {
+        needsFullRebuild = true;
+        return;
+      }
+      if (!patched.updated) {
+        return;
+      }
+
+      const candidatePayload = stripUndefinedValues({
+        ...patched.shard,
+        secretCode,
+        updatedAt: nowIso,
+      });
+
+      if (estimateFirestoreDocSizeBytes(candidatePayload) > SAFE_FIRESTORE_DOC_BYTES) {
+        needsFullRebuild = true;
+        return;
+      }
+
+      tx.set(shardRef, candidatePayload);
+    });
+
+    if (needsFullRebuild) {
+      fallbackRebuildUpdates.push(...shardUpdates);
+    }
+  }
+
+  // Only rebuild/re-shard if a brand-new building appeared or a shard exceeded safe size;
+  // ALWAYS hydrate fresh from cloud first so no other building's updates are ever overwritten!
+  if (fallbackRebuildUpdates.length > 0) {
+    const freshCloud = await readCampusLightIndexSharded();
+    const merged = mergeEvaluationsMonotonically(
+      freshCloud.evaluations,
+      fallbackRebuildUpdates
+    );
+    await writeCampusLightIndexSharded(merged, secretCode, nowIso);
+  }
+}
+
+/**
+ * Updates the global lightweight index after saving a single evaluation via transactional
+ * single-shard patching (zero cross-building overwrites).
  */
 async function syncEvaluationToCampusLightIndex(
   latestEvaluation: FixtureEvaluation,
   secretCode: string,
   nowIso: string
 ): Promise<void> {
-  if (!secretCode) return;
-
-  if (!hasHydratedCampusCache) {
-    try {
-      const existingIndex = await readCampusLightIndexSharded();
-      if (existingIndex.evaluations.length > 0) {
-        saveBatchToLocalCache(existingIndex.evaluations);
-      }
-      hasHydratedCampusCache = true;
-    } catch {}
-  }
-
-  // Ensure the latest evaluation is merged as the newest version in local cache
-  saveToLocalCache(latestEvaluation);
-  const allKnown = Object.values(getLocalCache()).filter((e) => e && !e.isDeleted);
-  await writeCampusLightIndexSharded(allKnown, secretCode, nowIso);
+  await syncEvaluationsBatchToCampusLightIndex([latestEvaluation], secretCode, nowIso);
 }
 
 /**
@@ -1876,8 +2036,26 @@ export async function saveEvaluation(
 }
 
 // ----------------------------------------------------------------------------
-// 1b. Maintenance & Maximo Ticket Helpers
+// 1b. Maintenance & Maximo Ticket Helpers (With Live Doc Hydration & Regression Guard)
 // ----------------------------------------------------------------------------
+async function hydrateLatestLiveEvaluation(
+  evaluation: FixtureEvaluation
+): Promise<FixtureEvaluation> {
+  if (!evaluation?.id) return evaluation;
+  try {
+    const snap = await getDoc(doc(db, EVALUATIONS_COLLECTION, evaluation.id));
+    if (snap.exists()) {
+      const liveDoc = stripHeavyMediaFromEvaluation(snap.data());
+      if (liveDoc && liveDoc.id && !liveDoc.isDeleted) {
+        return pickNewerEvaluation(evaluation, liveDoc);
+      }
+    }
+  } catch {
+    // Offline or network transient -> fallback to caller's snapshot
+  }
+  return evaluation;
+}
+
 export async function updateMaximoTicketInfo(
   evaluation: FixtureEvaluation,
   params: {
@@ -1900,7 +2078,8 @@ export async function updateMaximoTicketInfo(
   }
 
   const nowIso = new Date().toISOString();
-  const prevTicket = evaluation.maintenanceTicket || { status: 'open' };
+  const latestLive = await hydrateLatestLiveEvaluation(evaluation);
+  const prevTicket = latestLive.maintenanceTicket || { status: 'open' };
   const safeUrl =
     params.maximoUrl !== undefined
       ? params.maximoUrl.trim() === ''
@@ -1908,40 +2087,29 @@ export async function updateMaximoTicketInfo(
         : sanitizeSafeHttpUrl(params.maximoUrl)
       : prevTicket.maximoUrl;
 
-  const nextTicket: MaintenanceTicketInfo = {
-    ...prevTicket,
-    status:
-      prevTicket.status === 'open' || prevTicket.status === 'reopened'
-        ? 'in_progress'
-        : prevTicket.status,
+  const guarded = preventTicketStatusRegression(latestLive, evaluation, 'maximo_registered', {
+    actorName: params.actorName,
     maximoNumber: params.maximoNumber.trim(),
     maximoUrl: safeUrl,
-    maximoAttachmentBase64: params.attachmentBase64 ?? prevTicket.maximoAttachmentBase64,
-    maximoAttachmentName: params.attachmentName ?? prevTicket.maximoAttachmentName,
-    maximoAttachmentType: params.attachmentType ?? prevTicket.maximoAttachmentType,
-    registeredAt: nowIso,
-    registeredBy: params.actorName,
-  };
+    attachmentBase64: params.attachmentBase64,
+    attachmentName: params.attachmentName,
+    attachmentType: params.attachmentType,
+    nowIso,
+  });
 
-  return saveEvaluation(
-    {
-      ...evaluation,
-      maintenanceTicket: nextTicket,
-    },
-    {
-      action: 'maximo_registered',
-      actorName: params.actorName,
-      actorRole: 'maintenance',
-      notes: `تم تسجيل رقم بلاغ ماكسمو (${params.maximoNumber.trim()})${
-        safeUrl ? ' مع ربط رابط البلاغ في ماكسمو' : ''
-      }${params.attachmentName ? ` وإرفاق مستند (${params.attachmentName})` : ''}`,
-      maximoNumber: params.maximoNumber.trim(),
-      maximoUrl: safeUrl,
-      maximoAttachmentUrl: params.attachmentBase64,
-      maximoAttachmentName: params.attachmentName,
-      media: [],
-    }
-  );
+  return saveEvaluation(guarded, {
+    action: 'maximo_registered',
+    actorName: params.actorName,
+    actorRole: 'maintenance',
+    notes: `تم تسجيل رقم بلاغ ماكسمو (${params.maximoNumber.trim()})${
+      safeUrl ? ' مع ربط رابط البلاغ في ماكسمو' : ''
+    }${params.attachmentName ? ` وإرفاق مستند (${params.attachmentName})` : ''}`,
+    maximoNumber: params.maximoNumber.trim(),
+    maximoUrl: safeUrl,
+    maximoAttachmentUrl: params.attachmentBase64,
+    maximoAttachmentName: params.attachmentName,
+    media: [],
+  });
 }
 
 /**
@@ -1966,27 +2134,20 @@ export async function startMaintenanceTicketWork(
   }
 
   const nowIso = new Date().toISOString();
-  const prevTicket = evaluation.maintenanceTicket || { status: 'open' };
-  const nextTicket: MaintenanceTicketInfo = {
-    ...prevTicket,
-    status: 'in_progress',
-    registeredAt: prevTicket.registeredAt || nowIso,
-    registeredBy: prevTicket.registeredBy || params.actorName,
-  };
+  const latestLive = await hydrateLatestLiveEvaluation(evaluation);
+  const guarded = preventTicketStatusRegression(latestLive, evaluation, 'start_work', {
+    actorName: params.actorName,
+    actorRole: params.actorRole,
+    nowIso,
+  });
 
-  return saveEvaluation(
-    {
-      ...evaluation,
-      maintenanceTicket: nextTicket,
-    },
-    {
-      action: 'maximo_registered',
-      actorName: params.actorName,
-      actorRole: params.actorRole === 'cleaning' ? 'cleaning' : 'maintenance',
-      notes: `تم استلام البلاغ والبدء في المعالجة الميدانية (قيد العمل)`,
-      media: [],
-    }
-  );
+  return saveEvaluation(guarded, {
+    action: 'maximo_registered',
+    actorName: params.actorName,
+    actorRole: params.actorRole === 'cleaning' ? 'cleaning' : 'maintenance',
+    notes: `تم استلام البلاغ والبدء في المعالجة الميدانية (قيد العمل)`,
+    media: [],
+  });
 }
 
 export async function closeMaintenanceTicket(
@@ -2123,7 +2284,8 @@ export async function evaluateClosedTicket(
   }
 
   const nowIso = new Date().toISOString();
-  const prevTicket = evaluation.maintenanceTicket || { status: 'pending_evaluation' };
+  const baseEvaluation = await hydrateLatestLiveEvaluation(evaluation);
+  const prevTicket = baseEvaluation.maintenanceTicket || { status: 'pending_evaluation' };
 
   const evalMedia: FacilityMediaItem[] = params.photoBase64
     ? [
@@ -2153,12 +2315,12 @@ export async function evaluateClosedTicket(
 
     return saveEvaluation(
       {
-        ...evaluation,
+        ...baseEvaluation,
         status: 'operational',
         defects: [],
         rating: 5,
         notes: params.feedback?.trim() || 'تم الإصلاح واعتماد الإغلاق من رائد المبنى',
-        photoBase64: params.photoBase64 || evaluation.photoBase64,
+        photoBase64: params.photoBase64 || baseEvaluation.photoBase64,
         maintenanceTicket: nextTicket,
       },
       {
@@ -2190,9 +2352,9 @@ export async function evaluateClosedTicket(
 
     return saveEvaluation(
       {
-        ...evaluation,
-        status: evaluation.status === 'operational' ? 'needs_maintenance' : evaluation.status,
-        photoBase64: params.photoBase64 || evaluation.photoBase64,
+        ...baseEvaluation,
+        status: baseEvaluation.status === 'operational' ? 'needs_maintenance' : baseEvaluation.status,
+        photoBase64: params.photoBase64 || baseEvaluation.photoBase64,
         maintenanceTicket: nextTicket,
       },
       {
@@ -2231,31 +2393,20 @@ export async function appendFacilityChatMessage(
       ]
     : [];
 
-  const nextTicket: MaintenanceTicketInfo | undefined =
-    (params.actorRole === 'maintenance' || params.actorRole === 'cleaning') &&
-    (!evaluation.maintenanceTicket ||
-      evaluation.maintenanceTicket.status === 'open')
-      ? {
-          ...(evaluation.maintenanceTicket || { status: 'in_progress' }),
-          status: 'in_progress',
-          registeredAt: evaluation.maintenanceTicket?.registeredAt || nowIso,
-          registeredBy: evaluation.maintenanceTicket?.registeredBy || params.actorName,
-        }
-      : evaluation.maintenanceTicket;
+  const latestLive = await hydrateLatestLiveEvaluation(evaluation);
+  const guarded = preventTicketStatusRegression(latestLive, evaluation, 'chat_message', {
+    actorName: params.actorName,
+    actorRole: params.actorRole,
+    nowIso,
+  });
 
-  return saveEvaluation(
-    {
-      ...evaluation,
-      maintenanceTicket: nextTicket,
-    },
-    {
-      action: 'chat_message',
-      actorName: params.actorName,
-      actorRole: params.actorRole,
-      notes: params.message.trim(),
-      media: chatMedia,
-    }
-  );
+  return saveEvaluation(guarded, {
+    action: 'chat_message',
+    actorName: params.actorName,
+    actorRole: params.actorRole,
+    notes: params.message.trim(),
+    media: chatMedia,
+  });
 }
 
 // ----------------------------------------------------------------------------
@@ -2355,8 +2506,105 @@ export function subscribeToBuildingEvaluations(
 }
 
 // ----------------------------------------------------------------------------
-// 3. Fetch All Evaluations for Campus Overview & Maintenance (Lightweight Index First!)
+// 3. Authoritative Live Tickets Overlay & Campus Evaluation Sync
 // ----------------------------------------------------------------------------
+
+/**
+ * Queries live Firestore evaluation documents that carry an active or closed maintenance ticket.
+ * Runs cleanly without any composite index (~400 lightweight docs, 0 Base64 blobs).
+ */
+export async function fetchLiveTicketsOverlay(): Promise<FixtureEvaluation[]> {
+  const ticketsQuery = query(
+    collection(db, EVALUATIONS_COLLECTION),
+    where('maintenanceTicket.status', 'in', ALL_TICKET_STATUSES)
+  );
+  const snap = await getDocs(ticketsQuery);
+  const liveTickets: FixtureEvaluation[] = [];
+
+  snap.forEach((docSnap) => {
+    if (
+      docSnap.id.startsWith(MEDIA_DOC_PREFIX) ||
+      docSnap.id.startsWith(CAMPUS_LIGHT_INDEX_DOC_ID) ||
+      docSnap.id === CAMPUS_MAP_CONFIG_DOC_ID
+    ) {
+      return;
+    }
+    const raw = docSnap.data();
+    if (
+      !raw ||
+      !raw.id ||
+      !raw.buildingId ||
+      raw.buildingId === 'MEDIA_VAULT' ||
+      raw.buildingId === 'CAMPUS_GLOBAL'
+    ) {
+      return;
+    }
+    const stripped = stripHeavyMediaFromEvaluation(raw);
+    if (!stripped.isDeleted) {
+      liveTickets.push(stripped);
+    }
+  });
+
+  return liveTickets;
+}
+
+/**
+ * Real-time Firestore listener across ALL campus maintenance/cleaning tickets so
+ * confirmations, rejections, Maximo updates, and closures propagate live across portals.
+ */
+export function subscribeToAllTickets(
+  onUpdate: (tickets: FixtureEvaluation[]) => void
+): () => void {
+  try {
+    const ticketsQuery = query(
+      collection(db, EVALUATIONS_COLLECTION),
+      where('maintenanceTicket.status', 'in', ALL_TICKET_STATUSES)
+    );
+    const unsubscribe = onSnapshot(
+      ticketsQuery,
+      (snapshot) => {
+        const liveTickets: FixtureEvaluation[] = [];
+        const deletedIds: string[] = [];
+
+        snapshot.forEach((docSnap) => {
+          if (
+            docSnap.id.startsWith(MEDIA_DOC_PREFIX) ||
+            docSnap.id.startsWith(CAMPUS_LIGHT_INDEX_DOC_ID) ||
+            docSnap.id === CAMPUS_MAP_CONFIG_DOC_ID
+          ) {
+            return;
+          }
+          const raw = docSnap.data();
+          if (
+            !raw ||
+            !raw.id ||
+            !raw.buildingId ||
+            raw.buildingId === 'MEDIA_VAULT' ||
+            raw.buildingId === 'CAMPUS_GLOBAL'
+          ) {
+            return;
+          }
+          const stripped = stripHeavyMediaFromEvaluation(raw);
+          if (stripped.isDeleted) {
+            deletedIds.push(stripped.id);
+          } else {
+            liveTickets.push(stripped);
+          }
+        });
+
+        saveBatchToLocalCache(liveTickets, deletedIds);
+        onUpdate(liveTickets);
+      },
+      (err) => {
+        console.warn('Live tickets subscription warning:', err);
+      }
+    );
+    return unsubscribe;
+  } catch {
+    return () => {};
+  }
+}
+
 export async function fetchAllEvaluations(): Promise<FixtureEvaluation[]> {
   return runWithNetworkProgress(
     {
@@ -2367,47 +2615,66 @@ export async function fetchAllEvaluations(): Promise<FixtureEvaluation[]> {
     },
     async (updateProgress) => {
       try {
-        updateProgress(20, 'جاري قراءة الفهرس الخفيف السريع للبلاغات...');
+        updateProgress(20, 'جاري قراءة الفهرس الخفيف السريع وحالة البلاغات الحية...');
 
-        // Fast Path: Read Schema V3 sharded packed index (~30-80 KB, ~80 index entries, ZERO Base64 attachments!)
+        // Fast Path: Read Schema V3 sharded packed index + authoritative live tickets overlay in parallel!
         let legacyBaselineEvaluations: FixtureEvaluation[] = [];
+        let prefetchedLiveTickets: FixtureEvaluation[] = [];
         try {
-          const indexRes = await readCampusLightIndexSharded();
+          const [indexRes, liveTickets] = await Promise.all([
+            readCampusLightIndexSharded(),
+            fetchLiveTicketsOverlay().catch(() => [] as FixtureEvaluation[]),
+          ]);
+          prefetchedLiveTickets = liveTickets;
+
           if (indexRes.exists && indexRes.evaluations.length > 0) {
             if (indexRes.isUpToDateV3) {
-              updateProgress(75, 'تم جلب الفهرس السريع (V3)، جاري تحديث الواجهة...');
-              const remoteList: FixtureEvaluation[] = [];
-              const deletedIds: string[] = [];
+              updateProgress(75, 'تم جلب الفهرس السريع والبلاغات الحية، جاري تحديث الواجهة...');
+              const remoteMerged = mergeEvaluationsMonotonically(
+                indexRes.evaluations,
+                liveTickets
+              );
 
-              for (const item of indexRes.evaluations) {
-                if (item.isDeleted) {
-                  deletedIds.push(item.id);
-                } else {
-                  remoteList.push(item);
+              saveBatchToLocalCache(remoteMerged);
+
+              const localItems = Object.values(getLocalCache()).filter(
+                (item) => item && !item.isDeleted
+              );
+              const finalMerged = mergeEvaluationsMonotonically(localItems, remoteMerged);
+
+              // Auto-heal any drifted buildings in GLOBAL_CAMPUS_LIGHT_INDEX in the background
+              const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
+              if (secretCode && liveTickets.length > 0 && !isIndexRepairRunning) {
+                const { driftedTickets } = detectDriftedIndexBuildings(
+                  indexRes.evaluations,
+                  liveTickets
+                );
+                if (driftedTickets.length > 0) {
+                  isIndexRepairRunning = true;
+                  syncEvaluationsBatchToCampusLightIndex(
+                    driftedTickets,
+                    secretCode,
+                    new Date().toISOString()
+                  )
+                    .catch((err) => {
+                      console.warn('[HostelsEval] Background index drift heal warning:', err);
+                    })
+                    .finally(() => {
+                      isIndexRepairRunning = false;
+                    });
                 }
               }
 
-              saveBatchToLocalCache(remoteList, deletedIds);
-              hasHydratedCampusCache = true;
-
-              const localMap = getLocalCache();
-              const mergedMap = new Map<string, FixtureEvaluation>();
-              Object.values(localMap).forEach((item) => {
-                if (item && item.id && !item.isDeleted) mergedMap.set(item.id, item);
-              });
-              remoteList.forEach((item) => {
-                if (item && item.id && !item.isDeleted) {
-                  mergedMap.set(item.id, pickNewerEvaluation(mergedMap.get(item.id), item));
-                }
-              });
-
               updateProgress(96, 'اكتملت مزامنة بيانات البلاغات بنجاح');
-              return Array.from(mergedMap.values());
+              return finalMerged;
             } else {
               // Legacy V1 index detected (which froze at 40,000 index entries).
               // Keep its records as baseline and query live individual docs below to recover all recent Maximo updates,
               // then auto-heal GLOBAL_CAMPUS_LIGHT_INDEX to Schema V3!
-              legacyBaselineEvaluations = indexRes.evaluations;
+              legacyBaselineEvaluations = mergeEvaluationsMonotonically(
+                indexRes.evaluations,
+                liveTickets
+              );
             }
           }
         } catch (fastPathErr) {
@@ -2433,6 +2700,14 @@ export async function fetchAllEvaluations(): Promise<FixtureEvaluation[]> {
         for (const baseItem of legacyBaselineEvaluations) {
           if (baseItem && baseItem.id && !baseItem.isDeleted) {
             remoteById.set(baseItem.id, baseItem);
+          }
+        }
+        for (const liveTicket of prefetchedLiveTickets) {
+          if (liveTicket && liveTicket.id && !liveTicket.isDeleted) {
+            remoteById.set(
+              liveTicket.id,
+              pickNewerEvaluation(remoteById.get(liveTicket.id), liveTicket)
+            );
           }
         }
 
@@ -2478,7 +2753,6 @@ export async function fetchAllEvaluations(): Promise<FixtureEvaluation[]> {
         updateProgress(85, 'جاري حفظ الفهرس الخفيف في ذاكرة الجهاز...');
         // Single batch write to localStorage instead of N writes inside forEach!
         saveBatchToLocalCache(remoteList, deletedIds);
-        hasHydratedCampusCache = true;
 
         const localMap = getLocalCache();
         const mergedMap = new Map<string, FixtureEvaluation>();

@@ -677,13 +677,19 @@ export const FixtureCard: React.FC<FixtureCardProps> = ({
     }
     setIsSendingChat(true);
     try {
-      await evaluateClosedTicket(existingEvaluation, {
+      const res = await evaluateClosedTicket(existingEvaluation, {
         isFixed: true,
         rating: 5,
         feedback: 'تمت معاينة المرفق واعتماد الإصلاح من داخل محادثة المرفق',
         leaderName: inspectorName,
         ksuEvaluationConfirmed: true,
       });
+      if (!res.success || !res.cloudSynced) {
+        alert(
+          res.cloudError || 'تعذر مزامنة الاعتماد مع السحابة، يرجى المحاولة مجدداً'
+        );
+        return;
+      }
       setChatKsuConfirmed(false);
       onRefresh?.();
     } finally {
@@ -699,12 +705,18 @@ export const FixtureCard: React.FC<FixtureCardProps> = ({
     }
     setIsSendingChat(true);
     try {
-      await evaluateClosedTicket(existingEvaluation, {
+      const res = await evaluateClosedTicket(existingEvaluation, {
         isFixed: false,
         rating: 1,
         feedback: quickRejectReason.trim(),
         leaderName: inspectorName,
       });
+      if (!res.success || !res.cloudSynced) {
+        alert(
+          res.cloudError || 'تعذر مزامنة رفض الإغلاق مع السحابة، يرجى المحاولة مجدداً'
+        );
+        return;
+      }
       setShowRejectInput(false);
       setQuickRejectReason('');
       onRefresh?.();
