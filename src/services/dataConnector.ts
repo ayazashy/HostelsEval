@@ -40,12 +40,29 @@ export const supabase: SupabaseClient = createClient(
   }
 );
 
+export interface AuthAttemptRecord {
+  attempt_key: string;
+  failures: number;
+  locked_until: string | null;
+  last_attempt_at: string;
+}
+
 export interface EdgeAuthResponse {
   success: boolean;
   role?: 'admin' | 'leader' | 'maintenance' | 'cleaning' | 'viewer';
   buildingId?: string | null;
   error?: string;
   retryAfterSeconds?: number;
+  syncedCount?: number;
+  updated?: number;
+  skippedMismatch?: number;
+  credentials?: {
+    maintenance?: string;
+    cleaning?: string;
+    viewer?: string;
+    leaders?: Record<string, string>;
+  };
+  attempts?: AuthAttemptRecord[];
   session?: {
     access_token: string;
     refresh_token: string;

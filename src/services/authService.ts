@@ -11,7 +11,7 @@ import {
   LeaderAccount,
   AuditLogEntry,
 } from '../types/hostel';
-import { supabase, invokeAuthEdgeFunction } from './dataConnector';
+import { supabase, invokeAuthEdgeFunction, AuthAttemptRecord } from './dataConnector';
 import {
   VerifiedAdminSession,
   checkIsAdminUnlocked,
@@ -73,6 +73,105 @@ export function getAdminVisibleCredentials(): PrivateCredentialsBundle | null {
 export function saveAdminImportedCredentials(bundle: PrivateCredentialsBundle): void {
   if (!checkIsAdminUnlocked()) return;
   inMemoryAdminImportedCreds = bundle;
+}
+
+async function getVerifiedAdminBearer(): Promise<string | null> {
+  if (!checkIsAdminUnlocked()) return null;
+  const { data } = await supabase.auth.getSession();
+  return data?.session?.access_token || null;
+}
+
+export async function fetchAdminCredentialsFromCloud(): Promise<{
+  success: boolean;
+  credentials?: PrivateCredentialsBundle;
+  syncedCount?: number;
+  error?: string;
+}> {
+  const token = await getVerifiedAdminBearer();
+  if (!token) return { success: false, error: 'Admin session required' };
+
+  try {
+    const { status, data } = await invokeAuthEdgeFunction(
+      { action: 'get_admin_credentials' },
+      token
+    );
+    if (status !== 200 || !data.success || !data.credentials) {
+      return { success: false, error: data.error || 'Failed to load admin credentials' };
+    }
+    inMemoryAdminImportedCreds = {
+      ...(inMemoryAdminImportedCreds || {}),
+      ...data.credentials,
+      leaders: {
+        ...(inMemoryAdminImportedCreds?.leaders || {}),
+        ...(data.credentials.leaders || {}),
+      },
+    };
+    return {
+      success: true,
+      credentials: inMemoryAdminImportedCreds,
+      syncedCount: data.syncedCount || 0,
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error' };
+  }
+}
+
+export async function syncAdminCredentialsToCloud(bundle: PrivateCredentialsBundle): Promise<{
+  success: boolean;
+  updated?: number;
+  skippedMismatch?: number;
+  error?: string;
+}> {
+  const token = await getVerifiedAdminBearer();
+  if (!token) return { success: false, error: 'Admin session required' };
+
+  try {
+    const { status, data } = await invokeAuthEdgeFunction(
+      { action: 'sync_admin_credentials', bundle },
+      token
+    );
+    if (status !== 200 || !data.success) {
+      return { success: false, error: data.error || 'Sync failed' };
+    }
+    return {
+      success: true,
+      updated: data.updated || 0,
+      skippedMismatch: data.skippedMismatch || 0,
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error' };
+  }
+}
+
+export async function fetchAuthAttemptsFromCloud(): Promise<AuthAttemptRecord[]> {
+  const token = await getVerifiedAdminBearer();
+  if (!token) return [];
+  try {
+    const { status, data } = await invokeAuthEdgeFunction(
+      { action: 'get_auth_attempts' },
+      token
+    );
+    if (status === 200 && data.success && Array.isArray(data.attempts)) {
+      return data.attempts;
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export async function unlockAuthAttemptInCloud(attemptKey: string): Promise<boolean> {
+  const token = await getVerifiedAdminBearer();
+  if (!token) return false;
+  try {
+    const { status, data } = await invokeAuthEdgeFunction(
+      { action: 'unlock_attempt', attemptKey },
+      token
+    );
+    return status === 200 && data.success;
+  } catch {
+    return false;
+  }
 }
 
 // 34 Building Leader Accounts (Display directory only; zero secrets stored)

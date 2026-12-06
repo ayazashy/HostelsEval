@@ -209,4 +209,23 @@ test('Pentest: Edge Function auth-login rejects invalid/camouflaged role login r
     body: JSON.stringify({ action: 'login', mode: 'service_role', code: 'anything' }),
   });
   assert.equal(unknownRole.status, 400);
+
+  // Admin-only vault/lockout actions MUST reject unauthenticated or forged-JWT callers with 403
+  for (const adminAction of [
+    'get_admin_credentials',
+    'sync_admin_credentials',
+    'get_auth_attempts',
+    'unlock_attempt',
+  ]) {
+    const resNoAuth = await fetch(`${SUPABASE_URL}/functions/v1/auth-login`, {
+      method: 'POST',
+      headers: { apikey: SUPABASE_PUBLISHABLE_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: adminAction, attemptKey: '*', bundle: {} }),
+    });
+    assert.equal(
+      resNoAuth.status,
+      403,
+      `Expected HTTP 403 for unauthenticated ${adminAction}, got ${resNoAuth.status}`
+    );
+  }
 });

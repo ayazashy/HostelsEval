@@ -21,8 +21,13 @@ import {
   getAdminVaultSession,
   getAdminVisibleCredentials,
   saveAdminImportedCredentials,
+  fetchAdminCredentialsFromCloud,
+  syncAdminCredentialsToCloud,
+  fetchAuthAttemptsFromCloud,
+  unlockAuthAttemptInCloud,
   PrivateCredentialsBundle,
 } from '../../services/authService';
+import { AuthAttemptRecord } from '../../services/dataConnector';
 import {
   testFirebaseCloudConnection,
   syncAllEvaluationsToFirestore,
@@ -335,19 +340,89 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [adminCreds, setAdminCreds] = useState<PrivateCredentialsBundle | null>(() =>
     getAdminVisibleCredentials()
   );
+  const [cloudCredSyncStatus, setCloudCredSyncStatus] = useState<string | null>(null);
+  const [isLoadingCloudCreds, setIsLoadingCloudCreds] = useState(false);
+  const [authAttempts, setAuthAttempts] = useState<AuthAttemptRecord[]>([]);
+  const [isLoadingAttempts, setIsLoadingAttempts] = useState(false);
+
+  const loadCloudSecurityOverview = async () => {
+    setIsLoadingCloudCreds(true);
+    setIsLoadingAttempts(true);
+    try {
+      const [credRes, attemptsRes] = await Promise.all([
+        fetchAdminCredentialsFromCloud(),
+        fetchAuthAttemptsFromCloud(),
+      ]);
+      if (credRes.success && credRes.credentials) {
+        const hasAnyCloudCreds =
+          Boolean(credRes.credentials.maintenance) ||
+          Boolean(credRes.credentials.cleaning) ||
+          Boolean(credRes.credentials.viewer) ||
+          Object.keys(credRes.credentials.leaders || {}).length > 0;
+        if (hasAnyCloudCreds) {
+          setAdminCreds(credRes.credentials);
+        }
+      }
+      setAuthAttempts(attemptsRes);
+    } finally {
+      setIsLoadingCloudCreds(false);
+      setIsLoadingAttempts(false);
+    }
+  };
+
+  React.useEffect(() => {
+    loadCloudSecurityOverview();
+  }, []);
 
   const handleImportCredsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setCloudCredSyncStatus(null);
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as PrivateCredentialsBundle;
       saveAdminImportedCredentials(parsed);
       setAdminCreds(parsed);
+      const syncRes = await syncAdminCredentialsToCloud(parsed);
+      if (syncRes.success) {
+        setCloudCredSyncStatus(
+          `تم حفظ ومطابقة ${syncRes.updated || 0} كود دخول بأمان داخل private.auth_credentials في Supabase${
+            syncRes.skippedMismatch ? ` (تم استبعاد ${syncRes.skippedMismatch} كود غير مطابق)` : ''
+          }`
+        );
+      } else {
+        setCloudCredSyncStatus(`تم العرض محلياً فقط (${syncRes.error || 'تعذر الرفع للسحابة'})`);
+      }
     } catch {
       alert('تعذر قراءة ملف الأكواد المحلي (credentials.local.json)');
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleSyncVisibleCredsToCloud = async () => {
+    if (!adminCreds) return;
+    setIsLoadingCloudCreds(true);
+    setCloudCredSyncStatus(null);
+    try {
+      const syncRes = await syncAdminCredentialsToCloud(adminCreds);
+      if (syncRes.success) {
+        setCloudCredSyncStatus(
+          `تمت مزامنة ${syncRes.updated || 0} كود دخول إلى خادم Supabase (محمية للمشرف فقط)`
+        );
+      } else {
+        setCloudCredSyncStatus(`تعذر الحفظ في Supabase: ${syncRes.error}`);
+      }
+    } finally {
+      setIsLoadingCloudCreds(false);
+    }
+  };
+
+  const handleUnlockAttempt = async (attemptKey: string) => {
+    const ok = await unlockAuthAttemptInCloud(attemptKey);
+    if (ok) {
+      const updated = await fetchAuthAttemptsFromCloud();
+      setAuthAttempts(updated);
     }
   };
 
@@ -441,7 +516,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </button>
 
         <button
-          onClick={() => setActiveTab('leaders')}
+          onClick={() => {
+            setActiveTab('leaders');
+            loadCloudSecurityOverview();
+          }}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
             activeTab === 'leaders'
               ? 'bg-slate-900 text-white shadow-sm'
@@ -884,19 +962,47 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span>أكواد دخول فرق الصيانة والنظافة وجميع رواد المباني (خاصة بالمشرف)</span>
                 </h3>
                 <p className="text-[11px] text-slate-300 mt-0.5">
-                  لا يتم تخزين هذه الأكواد بشكل مكشوف في المستودع العام؛ يتم قراءتها فقط من ملفك المحلي السري.
+                  تُحفظ وتُقرأ هذه الأكواد بأمان من خادم Supabase للمشرف العام فقط دون كشفها في المستودع العام.
                 </p>
               </div>
-              <label className="cursor-pointer px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-xl text-xs font-bold transition shrink-0">
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  onChange={handleImportCredsFile}
-                  className="hidden"
-                />
-                <span>استيراد credentials.local.json</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={loadCloudSecurityOverview}
+                  disabled={isLoadingCloudCreds}
+                  className="px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCloudCreds ? 'animate-spin' : ''}`} />
+                  <span>تحديث من Supabase</span>
+                </button>
+                {adminCreds && (
+                  <button
+                    type="button"
+                    onClick={handleSyncVisibleCredsToCloud}
+                    disabled={isLoadingCloudCreds}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span>حفظ في Supabase</span>
+                  </button>
+                )}
+                <label className="cursor-pointer px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-xl text-xs font-bold transition shrink-0">
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={handleImportCredsFile}
+                    className="hidden"
+                  />
+                  <span>استيراد credentials.local.json</span>
+                </label>
+              </div>
             </div>
+
+            {cloudCredSyncStatus && (
+              <div className="p-2.5 rounded-xl bg-white/10 border border-white/20 text-xs font-bold text-emerald-300">
+                {cloudCredSyncStatus}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div className="bg-white/10 border border-white/15 rounded-xl p-3 flex items-center justify-between">
@@ -1031,6 +1137,103 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 })}
               </tbody>
             </table>
+          </div>
+
+          {/* Failed Login Lockout Monitor (private.auth_attempts) */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <ShieldAlert className="w-4 h-4 text-amber-600" />
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">
+                    مراقب محاولات الدخول الخاطئة والحظر المؤقت (IP + الحساب)
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    يتم الحظر تلقائياً لمدة 5 دقائق بعد 8 محاولات خاطئة متتالية من نفس العنوان لنفس الحساب
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={loadCloudSecurityOverview}
+                  disabled={isLoadingAttempts}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingAttempts ? 'animate-spin' : ''}`} />
+                  <span>تحديث</span>
+                </button>
+                {authAttempts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleUnlockAttempt('*')}
+                    className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition"
+                  >
+                    فك حظر الكل
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {authAttempts.length === 0 ? (
+              <p className="text-xs text-slate-500 py-2">
+                لا توجد محاولات دخول خاطئة مسجلة أو حسابات محظورة حالياً.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-right text-xs">
+                  <thead className="bg-slate-50 text-slate-700 border-b border-slate-200 font-bold">
+                    <tr>
+                      <th className="p-2.5">المفتاح (IP : الحساب)</th>
+                      <th className="p-2.5">المحاولات الفاشلة</th>
+                      <th className="p-2.5">الحالة</th>
+                      <th className="p-2.5">آخر محاولة</th>
+                      <th className="p-2.5 text-center">إجراء</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {authAttempts.map((att) => {
+                      const isLocked = Boolean(
+                        att.locked_until && new Date(att.locked_until).getTime() > Date.now()
+                      );
+                      return (
+                        <tr key={att.attempt_key} className="hover:bg-slate-50">
+                          <td className="p-2.5 font-mono text-slate-900" dir="ltr">
+                            {att.attempt_key}
+                          </td>
+                          <td className="p-2.5 font-mono font-bold text-slate-800">
+                            {att.failures} / 8
+                          </td>
+                          <td className="p-2.5">
+                            {isLocked ? (
+                              <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 font-bold text-[10px]">
+                                محظور مؤقتاً
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 font-bold text-[10px]">
+                                مراقب
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2.5 font-mono text-[11px] text-slate-500">
+                            {formatStandardDate(att.last_attempt_at, true)}
+                          </td>
+                          <td className="p-2.5 text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleUnlockAttempt(att.attempt_key)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold transition"
+                            >
+                              فك الحظر
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

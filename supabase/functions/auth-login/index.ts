@@ -86,6 +86,17 @@ async function verifyAdminVault(
   }
 }
 
+async function requireVerifiedAdminJwt(
+  req: Request,
+  adminClient: ReturnType<typeof createClient>
+): Promise<boolean> {
+  const authHeader = req.headers.get('authorization') || '';
+  const jwt = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (!jwt) return false;
+  const { data, error } = await adminClient.auth.getUser(jwt);
+  return Boolean(!error && data?.user?.app_metadata?.app_role === 'admin');
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { status: 200, headers: CORS_HEADERS });
@@ -126,6 +137,158 @@ Deno.serve(async (req: Request) => {
     const jwt = authHeader.replace(/^Bearer\s+/i, '').trim();
     if (jwt) {
       await adminClient.auth.admin.signOut(jwt).catch(() => {});
+    }
+    return jsonResponse({ success: true }, 200);
+  }
+
+  // Admin-Only Vault Retrieval (protected by verified server Admin JWT)
+  if (action === 'get_admin_credentials') {
+    const isAdmin = await requireVerifiedAdminJwt(req, adminClient);
+    if (!isAdmin) {
+      return jsonResponse({ success: false, error: 'غير مصرح: هذه البيانات للمشرف العام فقط' }, 403);
+    }
+    const { data, error } = await adminClient.rpc('_internal_get_admin_display_codes');
+    if (error) {
+      return jsonResponse({ success: false, error: error.message }, 500);
+    }
+    const leaders: Record<string, string> = {};
+    let maintenance: string | undefined;
+    let cleaning: string | undefined;
+    let viewer: string | undefined;
+    let syncedCount = 0;
+
+    for (const row of (data || []) as Array<{
+      id: string;
+      app_role: string;
+      building_id: string | null;
+      display_code: string | null;
+    }>) {
+      if (!row.display_code) continue;
+      syncedCount++;
+      if (row.app_role === 'maintenance') maintenance = row.display_code;
+      else if (row.app_role === 'cleaning') cleaning = row.display_code;
+      else if (row.app_role === 'viewer') viewer = row.display_code;
+      else if (row.app_role === 'leader' && row.building_id) {
+        leaders[row.building_id] = row.display_code;
+      }
+    }
+
+    return jsonResponse(
+      {
+        success: true,
+        syncedCount,
+        credentials: { maintenance, cleaning, viewer, leaders },
+      },
+      200
+    );
+  }
+
+  // Admin-Only Credential Vault Sync (verifies every uploaded PIN against stored hash_value)
+  if (action === 'sync_admin_credentials') {
+    const isAdmin = await requireVerifiedAdminJwt(req, adminClient);
+    if (!isAdmin) {
+      return jsonResponse({ success: false, error: 'غير مصرح: للمشرف العام فقط' }, 403);
+    }
+
+    const bundle = (payload.bundle || {}) as {
+      maintenance?: unknown;
+      cleaning?: unknown;
+      viewer?: unknown;
+      leaders?: Record<string, unknown>;
+    };
+
+    const entries: Array<{ credId: string; buildingId?: string; rawCode: string }> = [];
+    if (typeof bundle.maintenance === 'string' && bundle.maintenance.trim()) {
+      entries.push({ credId: 'maintenance', rawCode: bundle.maintenance.trim() });
+    }
+    if (typeof bundle.cleaning === 'string' && bundle.cleaning.trim()) {
+      entries.push({ credId: 'cleaning', rawCode: bundle.cleaning.trim() });
+    }
+    if (typeof bundle.viewer === 'string' && bundle.viewer.trim()) {
+      entries.push({ credId: 'viewer', rawCode: bundle.viewer.trim() });
+    }
+    if (bundle.leaders && typeof bundle.leaders === 'object') {
+      for (const [bKey, codeVal] of Object.entries(bundle.leaders)) {
+        const bId = bKey.trim().toUpperCase();
+        if (/^B(0[1-9]|[12][0-9]|3[0-4])$/.test(bId) && typeof codeVal === 'string' && codeVal.trim()) {
+          entries.push({ credId: `leader:${bId}`, buildingId: bId, rawCode: codeVal.trim() });
+        }
+      }
+    }
+
+    let updated = 0;
+    let skippedMismatch = 0;
+
+    for (const item of entries) {
+      const { data: credRows } = await adminClient.rpc('_internal_get_auth_credential', {
+        p_id: item.credId,
+      });
+      if (!Array.isArray(credRows) || credRows.length === 0) {
+        skippedMismatch++;
+        continue;
+      }
+      const cred = credRows[0];
+      const cleanLower = item.rawCode.toLowerCase();
+      const candidates = [cleanLower];
+      if (item.buildingId) {
+        const prefix = `${item.buildingId.toLowerCase()}-`;
+        if (!cleanLower.startsWith(prefix)) {
+          candidates.push(`${prefix}${cleanLower}`);
+        }
+      }
+
+      let matched = false;
+      for (const cand of candidates) {
+        const digest = await computeSaltedSha256(cred.salt, cand);
+        if (timingSafeEqualHex(digest, String(cred.hash_value || ''))) {
+          matched = true;
+          break;
+        }
+      }
+
+      if (!matched) {
+        skippedMismatch++;
+        continue;
+      }
+
+      const { error: setErr } = await adminClient.rpc('_internal_set_admin_display_code', {
+        p_id: item.credId,
+        p_display_code: item.rawCode,
+      });
+      if (!setErr) updated++;
+    }
+
+    return jsonResponse({ success: true, updated, skippedMismatch }, 200);
+  }
+
+  // Admin-Only Brute-Force Attempts Monitor
+  if (action === 'get_auth_attempts') {
+    const isAdmin = await requireVerifiedAdminJwt(req, adminClient);
+    if (!isAdmin) {
+      return jsonResponse({ success: false, error: 'غير مصرح: للمشرف العام فقط' }, 403);
+    }
+    const { data, error } = await adminClient.rpc('_internal_list_auth_attempts');
+    if (error) {
+      return jsonResponse({ success: false, error: error.message }, 500);
+    }
+    return jsonResponse({ success: true, attempts: data || [] }, 200);
+  }
+
+  // Admin-Only Unlock Rate-Limited IP/Role
+  if (action === 'unlock_attempt') {
+    const isAdmin = await requireVerifiedAdminJwt(req, adminClient);
+    if (!isAdmin) {
+      return jsonResponse({ success: false, error: 'غير مصرح: للمشرف العام فقط' }, 403);
+    }
+    const attemptKey = String(payload.attemptKey || '').trim();
+    if (!attemptKey) {
+      return jsonResponse({ success: false, error: 'attemptKey required' }, 400);
+    }
+    const { error } = await adminClient.rpc('_internal_clear_auth_attempt', {
+      p_attempt_key: attemptKey,
+    });
+    if (error) {
+      return jsonResponse({ success: false, error: error.message }, 500);
     }
     return jsonResponse({ success: true }, 200);
   }
@@ -230,7 +393,6 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ success: false, error: errorMsg }, 401);
   }
 
-  // Provision or synchronize Supabase Auth account with authoritative app_metadata
   const email =
     mode === 'leader' && normalizedBuildingId
       ? `leader-${normalizedBuildingId.toLowerCase()}@internal.hostelseval.local`
