@@ -14,6 +14,8 @@ dist-ssr
 *.local.*
 PASSWORDS.local.*
 src/config/credentials.local.json
+.migration-checkpoint.json
+*.backup.json
 .env
 .env.*
 !.env.example

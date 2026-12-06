@@ -337,6 +337,23 @@ export interface AdminFeatureFlags {
   requireMaintenanceClosurePhoto: boolean;
 }
 
+export type SiteUserRole =
+  | 'admin'
+  | 'building_leader'
+  | 'maintenance'
+  | 'cleaning'
+  | 'viewer'
+  | 'public';
+
+export interface SiteMaintenanceConfig {
+  enabled: boolean;
+  allowedRoles: SiteUserRole[];
+  expectedEndDate: string; // 'YYYY-MM-DD' or ISO string
+  messageAr?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface LeaderAccount {
   buildingId: string;
   buildingNameAr: string;

@@ -518,11 +518,6 @@ export function syncCampusMapFromIndexedDB(onSynced?: (config: CampusMapConfig) 
     });
 }
 
-// Automatically sync on initial load in browser
-if (typeof window !== 'undefined') {
-  syncCampusMapFromIndexedDB();
-}
-
 /**
  * Save Campus Map Configuration (Ground map image + Real world building positions)
  * Saves to IndexedDB (for full image data without quota limits)

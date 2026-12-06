@@ -23,7 +23,12 @@ import {
   FacilityMediaVaultDoc,
   MaintenanceTicketInfo,
   MaintenanceTicketStatus,
+  SiteMaintenanceConfig,
 } from '../types/hostel';
+import {
+  DEFAULT_SITE_MAINTENANCE_CONFIG,
+  normalizeSiteMaintenanceConfig,
+} from '../utils/maintenanceGate';
 import {
   resolveEvaluationDepartment,
   isCleaningOrPestTicket,
@@ -2386,6 +2391,64 @@ const LOCAL_FACILITIES_TS_KEY = 'hostels_custom_facilities_updated_at';
 const LOCAL_FLAGS_KEY = 'hostels_admin_feature_flags';
 const LOCAL_FLAGS_TS_KEY = 'hostels_feature_flags_updated_at';
 const LOCAL_AUDIT_LOGS_KEY = 'hostels_admin_audit_logs';
+export const LOCAL_SITE_MAINTENANCE_KEY = 'hostels_site_maintenance_cache';
+
+export function getCachedSiteMaintenanceConfig(): SiteMaintenanceConfig {
+  try {
+    const raw = localStorage.getItem(LOCAL_SITE_MAINTENANCE_KEY);
+    if (!raw) return DEFAULT_SITE_MAINTENANCE_CONFIG;
+    return normalizeSiteMaintenanceConfig(JSON.parse(raw));
+  } catch {
+    return DEFAULT_SITE_MAINTENANCE_CONFIG;
+  }
+}
+
+export async function fetchSiteMaintenanceConfig(): Promise<SiteMaintenanceConfig> {
+  try {
+    const { data, error } = await supabase
+      .from('system_config')
+      .select('value, updated_at')
+      .eq('key', 'site_maintenance')
+      .maybeSingle();
+
+    if (error) throw error;
+
+    const normalized = data?.value
+      ? normalizeSiteMaintenanceConfig({
+          ...(data.value as Record<string, any>),
+          updatedAt: data.updated_at || (data.value as any)?.updatedAt,
+        })
+      : normalizeSiteMaintenanceConfig(DEFAULT_SITE_MAINTENANCE_CONFIG);
+
+    try {
+      localStorage.setItem(LOCAL_SITE_MAINTENANCE_KEY, JSON.stringify(normalized));
+    } catch {}
+
+    return normalized;
+  } catch (err) {
+    console.warn('[Supabase] Maintenance gate fetch failed, using cached config:', err);
+    return getCachedSiteMaintenanceConfig();
+  }
+}
+
+export async function saveSiteMaintenanceConfigToCloud(
+  config: SiteMaintenanceConfig
+): Promise<CloudSaveResult> {
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeSiteMaintenanceConfig({
+    ...config,
+    updatedAt: nowIso,
+  });
+  try {
+    localStorage.setItem(LOCAL_SITE_MAINTENANCE_KEY, JSON.stringify(normalized));
+  } catch {}
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('hostels_site_maintenance_updated', { detail: normalized })
+    );
+  }
+  return upsertSystemConfigKey('site_maintenance', normalized, nowIso);
+}
 
 let isGlobalConfigListenerAttached = false;
 
@@ -2643,6 +2706,20 @@ function applyRemoteConfigRow(key: string, value: any, updatedAt?: string): void
           localStorage.getItem(LOCAL_FACILITIES_TS_KEY) || nowIso
         ).catch(() => {});
       }
+    } catch {}
+    return;
+  }
+
+  if (key === 'site_maintenance' && value && typeof value === 'object') {
+    try {
+      const normalized = normalizeSiteMaintenanceConfig({
+        ...(value as Record<string, any>),
+        updatedAt: updatedAt || (value as any)?.updatedAt,
+      });
+      localStorage.setItem(LOCAL_SITE_MAINTENANCE_KEY, JSON.stringify(normalized));
+      window.dispatchEvent(
+        new CustomEvent('hostels_site_maintenance_updated', { detail: normalized })
+      );
     } catch {}
     return;
   }
