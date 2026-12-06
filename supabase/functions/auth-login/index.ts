@@ -318,8 +318,14 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ success: false, error: 'نوع الحساب غير معروف' }, 400);
   }
 
+  const xffParts = (req.headers.get('x-forwarded-for') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   const clientIp =
-    (req.headers.get('x-forwarded-for') || '').split(',')[0]?.trim() || 'unknown';
+    req.headers.get('cf-connecting-ip')?.trim() ||
+    req.headers.get('x-real-ip')?.trim() ||
+    (xffParts.length > 0 ? xffParts[xffParts.length - 1] : 'unknown');
   const attemptKey = `${clientIp}:${credId}`;
 
   const { data: limitRows, error: limitErr } = await adminClient.rpc(
