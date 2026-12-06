@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   FileText,
 } from 'lucide-react';
+import { sanitizeSafeMediaDataUrl } from '../../utils/urlSanitizer';
 
 export interface MediaGalleryEntry {
   url: string;
@@ -513,7 +514,7 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
               {activeItem?.name || 'مستند PDF'}
             </div>
             <a
-              href={activeUrl}
+              href={sanitizeSafeMediaDataUrl(activeUrl) || '#'}
               download={activeItem?.name || 'document.pdf'}
               style={{
                 backgroundColor: '#2563eb',

@@ -1,183 +1,249 @@
 // ============================================================================
-// وحدة إدارة حالة الجلسات (In-Memory + LocalStorage Persistent Session Store)
-// Zero Circular Dependencies • Isolated State Management
+// Server-Verified In-Memory Session Store
+// Authorization MUST come ONLY from verified Supabase Auth JWT app_metadata.
+// localStorage holds zero privilege claims and zero secrets; tampering with
+// localStorage cannot elevate roles or unlock Admin/Leader/Maintenance views.
 // ============================================================================
 
 import { ActiveUserRole, BuildingLeaderAuth, MaintenanceAuth } from '../types/hostel';
-import { DecryptedAdminVault } from './cryptoVault';
+import { supabase } from '../services/dataConnector';
 
-export const ADMIN_STORAGE_SESSION_KEY = 'hostels_admin_active_session_v2';
-export const LEADER_STORAGE_SESSION_KEY = 'hostels_leader_active_auth_v2';
-export const MAINTENANCE_STORAGE_SESSION_KEY = 'hostels_maintenance_active_auth_v2';
+export interface VerifiedAdminSession {
+  role: 'super_admin';
+  username: string;
+  authenticatedAt: string;
+}
 
-// In-Memory Session Cache
-let inMemoryAdminUnlocked = false;
-let inMemoryAdminVault: DecryptedAdminVault | null = null;
-let inMemoryActiveLeaderAuth: BuildingLeaderAuth | null = null;
-let inMemoryActiveMaintenanceAuth: MaintenanceAuth | null = null;
+const LEADER_DISPLAY_PROFILE_KEY = 'hostels_leader_display_profile';
+const MAINT_DISPLAY_PROFILE_KEY = 'hostels_maint_display_profile';
+
+// Authoritative server-verified session state (never bootstrapped from untrusted localStorage claims)
+let verifiedAppRole: ActiveUserRole = 'public';
+let verifiedBuildingId: string | null = null;
+let verifiedAdminSession: VerifiedAdminSession | null = null;
+let verifiedLeaderAuth: BuildingLeaderAuth | null = null;
+let verifiedMaintenanceAuth: MaintenanceAuth | null = null;
+let impersonatedLeaderAuth: BuildingLeaderAuth | null = null;
+
+function readDisplayName(key: string): string | undefined {
+  try {
+    const val = localStorage.getItem(key);
+    return val && val.trim() ? val.trim().slice(0, 100) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeDisplayName(key: string, value?: string): void {
+  try {
+    if (value && value.trim()) {
+      localStorage.setItem(key, value.trim().slice(0, 100));
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {}
+}
+
+export function resetAllInMemoryAuthState(): void {
+  verifiedAppRole = 'public';
+  verifiedBuildingId = null;
+  verifiedAdminSession = null;
+  verifiedLeaderAuth = null;
+  verifiedMaintenanceAuth = null;
+  impersonatedLeaderAuth = null;
+}
 
 /**
- * Check if the admin is currently unlocked (either in-memory or persisted in localStorage)
+ * Verifies the persisted Supabase JWT directly against Supabase Auth (`getUser()`)
+ * so that forged/expired/revoked tokens in localStorage NEVER grant access.
  */
+export async function hydrateVerifiedAuthSession(): Promise<ActiveUserRole> {
+  try {
+    const { data: sessionRes } = await supabase.auth.getSession();
+    const currentSession = sessionRes?.session;
+    if (!currentSession?.access_token) {
+      resetAllInMemoryAuthState();
+      return 'public';
+    }
+
+    const { data: userRes, error: userErr } = await supabase.auth.getUser(
+      currentSession.access_token
+    );
+    const user = userRes?.user;
+
+    if (userErr || !user) {
+      await supabase.auth.signOut().catch(() => {});
+      resetAllInMemoryAuthState();
+      return 'public';
+    }
+
+    const appMeta = (user.app_metadata || {}) as Record<string, unknown>;
+    const appRole = String(appMeta.app_role || 'public');
+    const appBuildingId = appMeta.building_id
+      ? String(appMeta.building_id).toUpperCase()
+      : null;
+
+    resetAllInMemoryAuthState();
+
+    if (appRole === 'admin') {
+      verifiedAppRole = 'admin';
+      verifiedAdminSession = {
+        role: 'super_admin',
+        username: 'المشرف العام',
+        authenticatedAt: user.last_sign_in_at || new Date().toISOString(),
+      };
+      return 'admin';
+    }
+
+    if (appRole === 'leader' && appBuildingId && /^B\d{2}$/.test(appBuildingId)) {
+      verifiedAppRole = 'leader';
+      verifiedBuildingId = appBuildingId;
+      verifiedLeaderAuth = {
+        buildingId: appBuildingId,
+        leaderName: readDisplayName(LEADER_DISPLAY_PROFILE_KEY) || `رائد ${appBuildingId}`,
+        isAuthenticated: true,
+        isImpersonated: false,
+      };
+      return 'leader';
+    }
+
+    if (appRole === 'maintenance' || appRole === 'cleaning' || appRole === 'viewer') {
+      const defaultName =
+        appRole === 'cleaning'
+          ? 'فريق النظافة ومكافحة الآفات'
+          : appRole === 'viewer'
+          ? 'متابع الأداء والمؤشرات (عرض فقط)'
+          : 'فريق الصيانة المكثفة وماكسمو';
+      verifiedAppRole = appRole;
+      verifiedMaintenanceAuth = {
+        role: appRole,
+        technicianName: readDisplayName(MAINT_DISPLAY_PROFILE_KEY) || defaultName,
+        isAuthenticated: true,
+        token: 'jwt_verified',
+      };
+      return appRole;
+    }
+
+    await supabase.auth.signOut().catch(() => {});
+    resetAllInMemoryAuthState();
+    return 'public';
+  } catch {
+    resetAllInMemoryAuthState();
+    return 'public';
+  }
+}
+
 export function checkIsAdminUnlocked(): boolean {
-  if (inMemoryAdminUnlocked && inMemoryAdminVault) {
-    return true;
-  }
-  try {
-    const stored = localStorage.getItem(ADMIN_STORAGE_SESSION_KEY);
-    if (stored) {
-      const parsed: DecryptedAdminVault = JSON.parse(stored);
-      if (parsed && parsed.role === 'super_admin' && parsed.secretStringKey) {
-        inMemoryAdminUnlocked = true;
-        inMemoryAdminVault = parsed;
-        return true;
-      }
-    }
-  } catch {}
-  return false;
+  return verifiedAppRole === 'admin' && verifiedAdminSession !== null;
 }
 
-/**
- * Retrieve decrypted admin vault details if authenticated
- */
-export function getAdminVaultSession(): DecryptedAdminVault | null {
-  if (!inMemoryAdminVault) {
-    checkIsAdminUnlocked();
-  }
-  return inMemoryAdminVault;
+export function getAdminVaultSession(): VerifiedAdminSession | null {
+  return checkIsAdminUnlocked() ? verifiedAdminSession : null;
 }
 
-/**
- * Persist admin session in memory and localStorage
- */
-export function setAdminSession(vault: DecryptedAdminVault): void {
-  inMemoryAdminUnlocked = true;
-  inMemoryAdminVault = vault;
-  try {
-    localStorage.setItem(ADMIN_STORAGE_SESSION_KEY, JSON.stringify(vault));
-  } catch (err) {
-    console.warn('Failed to persist admin session:', err);
-  }
+export function setVerifiedAdminSession(session: VerifiedAdminSession): void {
+  resetAllInMemoryAuthState();
+  verifiedAppRole = 'admin';
+  verifiedAdminSession = session;
 }
 
-/**
- * Clear admin session from memory and localStorage
- */
 export function clearAdminSession(): void {
-  inMemoryAdminUnlocked = false;
-  inMemoryAdminVault = null;
+  if (verifiedAppRole === 'admin') {
+    resetAllInMemoryAuthState();
+  }
+  // Also purge any legacy insecure keys if present in browser storage
   try {
-    localStorage.removeItem(ADMIN_STORAGE_SESSION_KEY);
+    localStorage.removeItem('hostels_admin_active_session_v2');
+    localStorage.removeItem('hostels_admin_credentials_cache');
   } catch {}
 }
 
-/**
- * Check active Building Leader authentication (either in-memory or persisted in localStorage)
- */
 export function checkActiveLeaderAuth(): BuildingLeaderAuth | null {
-  if (inMemoryActiveLeaderAuth) {
-    return inMemoryActiveLeaderAuth;
+  if (verifiedAppRole === 'admin' && impersonatedLeaderAuth) {
+    return impersonatedLeaderAuth;
   }
-  try {
-    const stored = localStorage.getItem(LEADER_STORAGE_SESSION_KEY);
-    if (stored) {
-      const parsed: BuildingLeaderAuth = JSON.parse(stored);
-      if (parsed && parsed.isAuthenticated && parsed.buildingId) {
-        inMemoryActiveLeaderAuth = parsed;
-        return inMemoryActiveLeaderAuth;
-      }
-    }
-  } catch {}
+  if (verifiedAppRole === 'leader' && verifiedLeaderAuth?.isAuthenticated) {
+    return verifiedLeaderAuth;
+  }
   return null;
 }
 
-/**
- * Persist building leader session in memory and localStorage
- */
-export function setLeaderSession(auth: BuildingLeaderAuth): void {
-  inMemoryActiveLeaderAuth = auth;
-  try {
-    localStorage.setItem(LEADER_STORAGE_SESSION_KEY, JSON.stringify(auth));
-  } catch (err) {
-    console.warn('Failed to persist leader session:', err);
+export function setVerifiedLeaderSession(auth: BuildingLeaderAuth): void {
+  if (auth.isImpersonated && checkIsAdminUnlocked()) {
+    impersonatedLeaderAuth = auth;
+    return;
   }
+  resetAllInMemoryAuthState();
+  verifiedAppRole = 'leader';
+  verifiedBuildingId = auth.buildingId.toUpperCase();
+  verifiedLeaderAuth = {
+    ...auth,
+    buildingId: verifiedBuildingId,
+    isAuthenticated: true,
+  };
+  writeDisplayName(LEADER_DISPLAY_PROFILE_KEY, auth.leaderName);
 }
 
-/**
- * Clear building leader session
- */
 export function clearLeaderSession(): void {
-  inMemoryActiveLeaderAuth = null;
+  impersonatedLeaderAuth = null;
+  if (verifiedAppRole === 'leader') {
+    resetAllInMemoryAuthState();
+  }
   try {
-    localStorage.removeItem(LEADER_STORAGE_SESSION_KEY);
+    localStorage.removeItem('hostels_leader_active_auth_v2');
+    localStorage.removeItem(LEADER_DISPLAY_PROFILE_KEY);
   } catch {}
 }
 
-/**
- * Check active Maintenance authentication (either in-memory or persisted in localStorage)
- */
 export function checkActiveMaintenanceAuth(): MaintenanceAuth | null {
-  if (inMemoryActiveMaintenanceAuth) {
-    return inMemoryActiveMaintenanceAuth;
+  if (
+    (verifiedAppRole === 'maintenance' ||
+      verifiedAppRole === 'cleaning' ||
+      verifiedAppRole === 'viewer') &&
+    verifiedMaintenanceAuth?.isAuthenticated
+  ) {
+    return verifiedMaintenanceAuth;
   }
-  try {
-    const stored = localStorage.getItem(MAINTENANCE_STORAGE_SESSION_KEY);
-    if (stored) {
-      const parsed: MaintenanceAuth = JSON.parse(stored);
-      if (parsed && parsed.isAuthenticated && parsed.technicianName) {
-        inMemoryActiveMaintenanceAuth = parsed;
-        return inMemoryActiveMaintenanceAuth;
-      }
-    }
-  } catch {}
   return null;
 }
 
-/**
- * Persist maintenance session in memory and localStorage
- */
-export function setMaintenanceSession(auth: MaintenanceAuth): void {
-  inMemoryActiveMaintenanceAuth = auth;
-  try {
-    localStorage.setItem(MAINTENANCE_STORAGE_SESSION_KEY, JSON.stringify(auth));
-  } catch (err) {
-    console.warn('Failed to persist maintenance session:', err);
-  }
+export function setVerifiedMaintenanceSession(auth: MaintenanceAuth): void {
+  resetAllInMemoryAuthState();
+  const resolvedRole: 'maintenance' | 'cleaning' | 'viewer' = auth.role || 'maintenance';
+  verifiedAppRole = resolvedRole;
+  verifiedMaintenanceAuth = { ...auth, role: resolvedRole, isAuthenticated: true };
+  writeDisplayName(MAINT_DISPLAY_PROFILE_KEY, auth.technicianName);
 }
 
-/**
- * Clear maintenance session
- */
 export function clearMaintenanceSession(): void {
-  inMemoryActiveMaintenanceAuth = null;
+  if (
+    verifiedAppRole === 'maintenance' ||
+    verifiedAppRole === 'cleaning' ||
+    verifiedAppRole === 'viewer'
+  ) {
+    resetAllInMemoryAuthState();
+  }
   try {
-    localStorage.removeItem(MAINTENANCE_STORAGE_SESSION_KEY);
+    localStorage.removeItem('hostels_maintenance_active_auth_v2');
+    localStorage.removeItem(MAINT_DISPLAY_PROFILE_KEY);
   } catch {}
 }
 
-/**
- * Resolve the primary effective role of the currently signed-in caller.
- */
 export function getActiveCallerRole(): ActiveUserRole {
-  if (checkIsAdminUnlocked()) return 'admin';
-  const leader = checkActiveLeaderAuth();
-  if (leader) return 'leader';
-  const maint = checkActiveMaintenanceAuth();
-  if (maint) {
-    if (maint.role === 'cleaning') return 'cleaning';
-    if (maint.role === 'viewer') return 'viewer';
-    return 'maintenance';
-  }
-  return 'public';
+  return verifiedAppRole;
 }
 
-/**
- * Check if the caller has any authenticated WRITE role (Admin, Leader, or Maintenance/Cleaning).
- * Note: 'viewer' and 'public' roles are strictly Read-Only and have NO write permissions.
- */
+export function getVerifiedBuildingId(): string | null {
+  return verifiedBuildingId;
+}
+
 export function isCallerAuthenticated(): boolean {
-  const role = getActiveCallerRole();
-  return role === 'admin' || role === 'leader' || role === 'maintenance' || role === 'cleaning';
+  return (
+    verifiedAppRole === 'admin' ||
+    verifiedAppRole === 'leader' ||
+    verifiedAppRole === 'maintenance' ||
+    verifiedAppRole === 'cleaning'
+  );
 }
 
 export const LEADER_AUTO_DOWNLOAD_IMAGES_KEY = 'hostels_leader_auto_download_images';
@@ -202,4 +268,3 @@ export function setLeaderAutoDownloadImages(enabled: boolean): void {
     // ignore storage errors
   }
 }
-

@@ -10,6 +10,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
 import { evaluationToRow, vaultToMediaRows } from '../src/utils/supabaseMappers.ts';
@@ -26,35 +27,60 @@ const SUPABASE_URL =
 const SUPABASE_PUBLISHABLE_KEY =
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_6YaCxkyE-wtKIhViUPsZlQ_dqA_6IUZ';
 
-function resolveWriteGateSecret() {
-  if (process.env.HOSTELS_WRITE_SECRET) {
-    return process.env.HOSTELS_WRITE_SECRET.trim();
+async function createAuthenticatedSupabaseClient(requireWriteAccess) {
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (serviceKey) {
+    return {
+      isAuthenticatedAdmin: true,
+      supabase: createClient(SUPABASE_URL, serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      }),
+    };
   }
-  const gatePath = path.join(ROOT_DIR, 'src', 'utils', 'securityGate.ts');
-  const gateSource = fs.readFileSync(gatePath, 'utf8');
-  const maskMatch = gateSource.match(/const\s+GATE_MASK\s*=\s*\[([^\]]+)\]/);
-  const payloadMatch = gateSource.match(/const\s+GATE_PAYLOAD_BYTES\s*=\s*\[([\s\S]*?)\]/);
-  if (!maskMatch || !payloadMatch) {
-    throw new Error('Unable to parse security gate schedule from src/utils/securityGate.ts');
-  }
-  const mask = maskMatch[1]
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((n) => Number(n));
-  const payload = payloadMatch[1]
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((n) => Number(n));
 
-  return payload
-    .map((val, idx) => {
-      const m = mask[idx % mask.length];
-      const rot = ((val >> 3) | ((val & 0x07) << 5)) & 0xff;
-      return String.fromCharCode(rot ^ m);
-    })
-    .join('');
+  let adminPassword = process.env.HOSTELS_ADMIN_PASSWORD?.trim() || '';
+  if (!adminPassword && requireWriteAccess && process.stdin.isTTY) {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    adminPassword = (await rl.question('Enter Admin master password for Supabase migration: ')).trim();
+    rl.close();
+  }
+
+  const client = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+
+  if (!adminPassword) {
+    if (requireWriteAccess) {
+      throw new Error(
+        'Authentication required: set HOSTELS_ADMIN_PASSWORD or SUPABASE_SERVICE_ROLE_KEY (or run interactively) to write to Supabase.'
+      );
+    }
+    return { isAuthenticatedAdmin: false, supabase: client };
+  }
+
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/auth-login`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ action: 'login', mode: 'admin', password: adminPassword }),
+  });
+
+  const payload = await res.json();
+  if (!res.ok || !payload?.success || !payload?.session?.access_token) {
+    throw new Error(`Admin Edge Auth failed (${res.status}): ${payload?.error || 'Unauthorized'}`);
+  }
+
+  const { error: sessErr } = await client.auth.setSession({
+    access_token: payload.session.access_token,
+    refresh_token: payload.session.refresh_token,
+  });
+  if (sessErr) {
+    throw new Error(`Failed setting Admin JWT session: ${sessErr.message}`);
+  }
+
+  return { isAuthenticatedAdmin: true, supabase: client };
 }
 
 function createEmptyCheckpoint() {
@@ -546,7 +572,7 @@ async function fetchAllFromSupabasePaginated(supabase, table, selectCols, orderC
   return all;
 }
 
-async function runVerificationAudit(supabase, checkpoint) {
+async function runVerificationAudit(supabase, checkpoint, isAuthenticatedAdmin = true) {
   console.log('\n=== Supabase Reconciliation & Parity Audit ===');
 
   const evalRows = await fetchAllFromSupabasePaginated(
@@ -555,12 +581,17 @@ async function runVerificationAudit(supabase, checkpoint) {
     'id, building_id, has_photo, media_count, ticket_status, is_deleted, updated_at',
     'id'
   );
-  const mediaRows = await fetchAllFromSupabasePaginated(
-    supabase,
-    'facility_media',
-    'fixture_id, slot_key',
-    'fixture_id'
-  );
+  let mediaRows = [];
+  if (isAuthenticatedAdmin) {
+    mediaRows = await fetchAllFromSupabasePaginated(
+      supabase,
+      'facility_media',
+      'fixture_id, slot_key',
+      'fixture_id'
+    );
+  } else {
+    console.log('Media audit notice    : anonymous mode (provide HOSTELS_ADMIN_PASSWORD to audit facility_media)');
+  }
   const { data: configRows, error: cfgErr } = await supabase
     .from('system_config')
     .select('key, updated_at')
@@ -616,7 +647,9 @@ async function runVerificationAudit(supabase, checkpoint) {
       `Checkpoint parity     : ${missingSeenEvals.length} missing evals out of ${expectedEvalIds.length} seen; ${missingIndexIds.length} index drift IDs out of ${indexIds.length}`
     );
   }
-  if (missingMediaFixtures.length > 0) {
+  if (!isAuthenticatedAdmin) {
+    console.log('Media integrity check : skipped in anonymous audit mode.');
+  } else if (missingMediaFixtures.length > 0) {
     console.log(
       `[WARN] ${missingMediaFixtures.length} evaluation(s) expect media but have 0 facility_media rows: ${missingMediaFixtures.slice(0, 20).join(', ')}`
     );
@@ -837,15 +870,11 @@ async function main() {
   const fromJsonIdx = args.indexOf('--from-json');
   const fromJsonPath = fromJsonIdx !== -1 ? args[fromJsonIdx + 1] : null;
 
-  const writeSecret = resolveWriteGateSecret();
-  const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-    global: { headers: { 'x-hostels-secret': writeSecret } },
-  });
+  const { isAuthenticatedAdmin, supabase } = await createAuthenticatedSupabaseClient(!verifyOnly);
 
   if (verifyOnly) {
     const checkpoint = fs.existsSync(CHECKPOINT_PATH) ? loadCheckpoint() : null;
-    await runVerificationAudit(supabase, checkpoint);
+    await runVerificationAudit(supabase, checkpoint, isAuthenticatedAdmin);
     return;
   }
 

@@ -6,9 +6,14 @@
 
 import {
   supabase,
-  getAuthorizedSupabaseClient,
+  publicAnonSupabase,
   SUPABASE_URL,
+  invokeAuthEdgeFunction,
 } from './dataConnector';
+import {
+  sanitizeSafeHttpUrl,
+  sanitizeCsvCell,
+} from '../utils/urlSanitizer';
 import {
   FixtureEvaluation,
   EvaluationHistoryEntry,
@@ -35,13 +40,10 @@ import {
   resolveFixtureDisplayName,
 } from '../config/facilityTemplates';
 import {
-  getDecodedSecurityCode,
-  getAdminRawSecurityCode,
-} from '../utils/securityGate';
-import {
   getActiveCallerRole,
   checkActiveLeaderAuth,
   checkIsAdminUnlocked,
+  isCallerAuthenticated,
 } from '../utils/sessionStore';
 import { runWithNetworkProgress } from '../utils/networkProgressStore';
 import { MAX_SINGLE_FILE_BASE64_BYTES } from '../utils/imageCompressor';
@@ -576,19 +578,10 @@ export function guardEvaluationDocumentPayload(
   return stripUndefinedValues({ ...rawPayload });
 }
 
-export function sanitizeSafeHttpUrl(url?: string): string | undefined {
-  if (!url) return undefined;
-  const trimmed = url.trim();
-  if (!trimmed) return undefined;
-  const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  try {
-    const parsed = new URL(normalized);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.toString();
-    }
-  } catch {}
-  return undefined;
-}
+export { sanitizeSafeHttpUrl, sanitizeCsvCell };
+
+export const PUBLIC_EVALUATION_COLUMNS =
+  'id, building_id, wing_id, floor, category_code, fixture_type_code, fixture_name_ar, fixture_name_en, fixture_index, status, defects, rating, has_photo, media_count, ticket_status, updated_at, is_deleted';
 
 function appendFacilityHistoryEvent(
   existingHistory: FacilityHistoryEvent[] | undefined,
@@ -625,7 +618,6 @@ function appendFacilityHistoryEvent(
 async function saveMediaVaultRowsToSupabase(
   fixtureId: string,
   vault: FacilityMediaVaultDoc,
-  secretCode: string,
   nowIso: string,
   replaceMediaList: boolean = false
 ): Promise<void> {
@@ -642,10 +634,8 @@ async function saveMediaVaultRowsToSupabase(
     }
   }
 
-  const client = getAuthorizedSupabaseClient(secretCode);
-
   if (replaceMediaList) {
-    const { error: delErr } = await client
+    const { error: delErr } = await supabase
       .from('facility_media')
       .delete()
       .eq('fixture_id', fixtureId)
@@ -655,7 +645,7 @@ async function saveMediaVaultRowsToSupabase(
     }
   }
 
-  const { error } = await client
+  const { error } = await supabase
     .from('facility_media')
     .upsert(rows, { onConflict: 'fixture_id,slot_key' });
   if (error) {
@@ -667,6 +657,11 @@ export async function fetchFacilityMediaOnDemand(
   fixtureId: string
 ): Promise<FacilityMediaVaultDoc | null> {
   if (!fixtureId) return null;
+
+  const callerRole = getActiveCallerRole();
+  if (callerRole === 'public') {
+    return null;
+  }
 
   const cached = getMediaVaultFromLru(fixtureId);
   if (
@@ -722,9 +717,7 @@ export async function saveEvaluation(
   evaluation: FixtureEvaluation,
   historyOverride?: Partial<FacilityHistoryEvent>
 ): Promise<CloudSaveResult> {
-  const secretCode = getDecodedSecurityCode();
-
-  if (!secretCode) {
+  if (!isCallerAuthenticated()) {
     console.warn(
       '[HostelsEval] Write blocked: Public and read-only KPI viewer users have zero write access.'
     );
@@ -936,15 +929,12 @@ export async function saveEvaluation(
     },
     async (updateProgress) => {
       try {
-        const client = getAuthorizedSupabaseClient(secretCode);
-
         if (extractedVault) {
           updateProgress(35, 'جاري رفع الصور والمرفقات إلى خادم Supabase...');
           const replaceMediaList = Array.isArray(evaluation.media) && evaluation.media.length > 0;
           await saveMediaVaultRowsToSupabase(
             strippedEvaluation.id,
             extractedVault,
-            secretCode,
             nowIso,
             replaceMediaList
           );
@@ -952,12 +942,18 @@ export async function saveEvaluation(
 
         updateProgress(75, 'جاري حفظ السجل في قاعدة بيانات PostgreSQL...');
         const dbRow = evaluationToRow(strippedEvaluation);
-        const { error } = await client
-          .from('evaluations')
-          .upsert(dbRow, { onConflict: 'id' });
-
-        if (error) {
-          throw error;
+        if (callerRole === 'maintenance' || callerRole === 'cleaning') {
+          const { id: targetEvalId, building_id: _bId, is_deleted: _isDel, ...updateCols } = dbRow;
+          const { error } = await supabase
+            .from('evaluations')
+            .update(updateCols)
+            .eq('id', targetEvalId);
+          if (error) throw error;
+        } else {
+          const { error } = await supabase
+            .from('evaluations')
+            .upsert(dbRow, { onConflict: 'id' });
+          if (error) throw error;
         }
 
         updateProgress(98, 'اكتمل الحفظ السحابي بنجاح');
@@ -1379,10 +1375,26 @@ export async function appendFacilityChatMessage(
 // ----------------------------------------------------------------------------
 // 2. Real-time Subscription to a Specific Building's Evaluations (Supabase Realtime)
 // ----------------------------------------------------------------------------
+function canReadFullBuildingEvaluations(targetId: string): boolean {
+  const role = getActiveCallerRole();
+  if (role === 'admin' || role === 'viewer' || role === 'maintenance' || role === 'cleaning') {
+    return true;
+  }
+  if (role === 'leader') {
+    const leaderAuth = checkActiveLeaderAuth();
+    return Boolean(leaderAuth?.buildingId && leaderAuth.buildingId.toUpperCase() === targetId);
+  }
+  return false;
+}
+
 async function fetchBuildingRowsPaginated(targetId: string): Promise<FixtureEvaluation[]> {
-  const firstRes = await supabase
+  const useFullAuth = canReadFullBuildingEvaluations(targetId);
+  const client = useFullAuth ? supabase : publicAnonSupabase;
+  const cols = useFullAuth ? '*' : PUBLIC_EVALUATION_COLUMNS;
+
+  const firstRes = await client
     .from('evaluations')
-    .select('*', { count: 'exact' })
+    .select(cols, { count: 'exact' })
     .eq('building_id', targetId)
     .eq('is_deleted', false)
     .order('id', { ascending: true })
@@ -1390,7 +1402,7 @@ async function fetchBuildingRowsPaginated(targetId: string): Promise<FixtureEval
 
   if (firstRes.error) throw firstRes.error;
 
-  const allRows: EvaluationRow[] = [...((firstRes.data || []) as EvaluationRow[])];
+  const allRows: EvaluationRow[] = [...(((firstRes.data || []) as unknown) as EvaluationRow[])];
   const totalCount = firstRes.count ?? allRows.length;
 
   if (totalCount > POSTGREST_PAGE_SIZE) {
@@ -1400,9 +1412,9 @@ async function fetchBuildingRowsPaginated(targetId: string): Promise<FixtureEval
     }
     const pageResults = await Promise.all(
       pageOffsets.map((offset) =>
-        supabase
+        client
           .from('evaluations')
-          .select('*')
+          .select(cols)
           .eq('building_id', targetId)
           .eq('is_deleted', false)
           .order('id', { ascending: true })
@@ -1410,7 +1422,7 @@ async function fetchBuildingRowsPaginated(targetId: string): Promise<FixtureEval
       )
     );
     for (const r of pageResults) {
-      if (r.data) allRows.push(...(r.data as EvaluationRow[]));
+      if (r.data) allRows.push(...((r.data as unknown) as EvaluationRow[]));
     }
   }
 
@@ -1436,7 +1448,7 @@ export function subscribeToBuildingEvaluations(
   // Emit local cache immediately
   emitForBuilding();
 
-  // Fetch authoritative rows from Supabase Postgres
+  // Fetch authoritative rows from Supabase Postgres (scoped by role)
   fetchBuildingRowsPaginated(targetId)
     .then((remoteList) => {
       if (!isActive) return;
@@ -1450,7 +1462,13 @@ export function subscribeToBuildingEvaluations(
       console.warn('[Supabase] Building fetch warning, using local cache:', err);
     });
 
-  // Listen to live Postgres changes for this building
+  // Listen to live Postgres changes only if caller has authenticated RLS SELECT access to this building
+  if (!canReadFullBuildingEvaluations(targetId)) {
+    return () => {
+      isActive = false;
+    };
+  }
+
   const channel = supabase
     .channel(`building_evals_${targetId}_${Date.now()}`)
     .on(
@@ -1489,17 +1507,27 @@ export function subscribeToBuildingEvaluations(
 // 3. Authoritative Live Tickets Overlay & Campus Evaluation Sync
 // ----------------------------------------------------------------------------
 export async function fetchLiveTicketsOverlay(): Promise<FixtureEvaluation[]> {
-  const firstRes = await supabase
+  const role = getActiveCallerRole();
+  if (role === 'public') return [];
+
+  const leaderAuth = role === 'leader' ? checkActiveLeaderAuth() : null;
+  let query = supabase
     .from('evaluations')
     .select('*', { count: 'exact' })
     .eq('is_deleted', false)
-    .not('ticket_status', 'is', null)
+    .not('ticket_status', 'is', null);
+
+  if (leaderAuth?.buildingId) {
+    query = query.eq('building_id', leaderAuth.buildingId.toUpperCase());
+  }
+
+  const firstRes = await query
     .order('updated_at', { ascending: false })
     .range(0, POSTGREST_PAGE_SIZE - 1);
 
   if (firstRes.error) throw firstRes.error;
 
-  const allRows: EvaluationRow[] = [...((firstRes.data || []) as EvaluationRow[])];
+  const allRows: EvaluationRow[] = [...(((firstRes.data || []) as unknown) as EvaluationRow[])];
   const totalCount = firstRes.count ?? allRows.length;
 
   if (totalCount > POSTGREST_PAGE_SIZE) {
@@ -1508,18 +1536,22 @@ export async function fetchLiveTicketsOverlay(): Promise<FixtureEvaluation[]> {
       pageOffsets.push(offset);
     }
     const pageResults = await Promise.all(
-      pageOffsets.map((offset) =>
-        supabase
+      pageOffsets.map((offset) => {
+        let pageQ = supabase
           .from('evaluations')
           .select('*')
           .eq('is_deleted', false)
-          .not('ticket_status', 'is', null)
+          .not('ticket_status', 'is', null);
+        if (leaderAuth?.buildingId) {
+          pageQ = pageQ.eq('building_id', leaderAuth.buildingId.toUpperCase());
+        }
+        return pageQ
           .order('updated_at', { ascending: false })
-          .range(offset, offset + POSTGREST_PAGE_SIZE - 1)
-      )
+          .range(offset, offset + POSTGREST_PAGE_SIZE - 1);
+      })
     );
     for (const r of pageResults) {
-      if (r.data) allRows.push(...(r.data as EvaluationRow[]));
+      if (r.data) allRows.push(...((r.data as unknown) as EvaluationRow[]));
     }
   }
 
@@ -1529,6 +1561,11 @@ export async function fetchLiveTicketsOverlay(): Promise<FixtureEvaluation[]> {
 export function subscribeToAllTickets(
   onUpdate: (tickets: FixtureEvaluation[]) => void
 ): () => void {
+  const role = getActiveCallerRole();
+  if (role === 'public') return () => {};
+
+  const leaderAuth = role === 'leader' ? checkActiveLeaderAuth() : null;
+  const scopedBuilding = leaderAuth?.buildingId?.toUpperCase();
   let isActive = true;
 
   fetchLiveTicketsOverlay()
@@ -1545,11 +1582,18 @@ export function subscribeToAllTickets(
     .channel(`all_tickets_stream_${Date.now()}`)
     .on(
       'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'evaluations',
-      },
+      scopedBuilding
+        ? {
+            event: '*',
+            schema: 'public',
+            table: 'evaluations',
+            filter: `building_id=eq.${scopedBuilding}`,
+          }
+        : {
+            event: '*',
+            schema: 'public',
+            table: 'evaluations',
+          },
       (payload) => {
         if (!isActive || !payload.new) return;
         const row = payload.new as EvaluationRow;
@@ -1571,6 +1615,41 @@ export function subscribeToAllTickets(
   };
 }
 
+async function fetchCampusSummaryPaginated(): Promise<FixtureEvaluation[]> {
+  const firstRes = await publicAnonSupabase
+    .from('evaluations')
+    .select(PUBLIC_EVALUATION_COLUMNS, { count: 'exact' })
+    .eq('is_deleted', false)
+    .order('id', { ascending: true })
+    .range(0, POSTGREST_PAGE_SIZE - 1);
+
+  if (firstRes.error) throw firstRes.error;
+  const allRows: EvaluationRow[] = [...(((firstRes.data || []) as unknown) as EvaluationRow[])];
+  const totalCount = firstRes.count ?? allRows.length;
+
+  if (totalCount > POSTGREST_PAGE_SIZE) {
+    const pageOffsets: number[] = [];
+    for (let offset = POSTGREST_PAGE_SIZE; offset < totalCount; offset += POSTGREST_PAGE_SIZE) {
+      pageOffsets.push(offset);
+    }
+    const pageResults = await Promise.all(
+      pageOffsets.map((offset) =>
+        publicAnonSupabase
+          .from('evaluations')
+          .select(PUBLIC_EVALUATION_COLUMNS)
+          .eq('is_deleted', false)
+          .order('id', { ascending: true })
+          .range(offset, offset + POSTGREST_PAGE_SIZE - 1)
+      )
+    );
+    for (const r of pageResults) {
+      if (r.error) throw r.error;
+      if (r.data) allRows.push(...(r.data as EvaluationRow[]));
+    }
+  }
+  return allRows.map(rowToEvaluation);
+}
+
 export async function fetchAllEvaluations(): Promise<FixtureEvaluation[]> {
   return runWithNetworkProgress(
     {
@@ -1582,42 +1661,56 @@ export async function fetchAllEvaluations(): Promise<FixtureEvaluation[]> {
     async (updateProgress) => {
       try {
         updateProgress(20, 'جاري قراءة السجلات من قاعدة بيانات PostgreSQL...');
+        const role = getActiveCallerRole();
+        const leaderAuth = role === 'leader' ? checkActiveLeaderAuth() : null;
 
-        const firstRes = await supabase
-          .from('evaluations')
-          .select('*', { count: 'exact' })
-          .eq('is_deleted', false)
-          .order('id', { ascending: true })
-          .range(0, POSTGREST_PAGE_SIZE - 1);
+        let remoteList: FixtureEvaluation[] = [];
 
-        if (firstRes.error) throw firstRes.error;
+        if (role === 'public') {
+          remoteList = await fetchCampusSummaryPaginated();
+        } else if (role === 'leader' && leaderAuth?.buildingId) {
+          const [summaryList, ownBuildingList] = await Promise.all([
+            fetchCampusSummaryPaginated(),
+            fetchBuildingRowsPaginated(leaderAuth.buildingId.toUpperCase()),
+          ]);
+          remoteList = mergeEvaluationsMonotonically(summaryList, ownBuildingList);
+        } else {
+          const firstRes = await supabase
+            .from('evaluations')
+            .select('*', { count: 'exact' })
+            .eq('is_deleted', false)
+            .order('id', { ascending: true })
+            .range(0, POSTGREST_PAGE_SIZE - 1);
 
-        const allRows: EvaluationRow[] = [...((firstRes.data || []) as EvaluationRow[])];
-        const totalCount = firstRes.count ?? allRows.length;
+          if (firstRes.error) throw firstRes.error;
 
-        if (totalCount > POSTGREST_PAGE_SIZE) {
-          updateProgress(50, `جاري استكمال تحميل (${totalCount}) سجل مرفق...`);
-          const pageOffsets: number[] = [];
-          for (let offset = POSTGREST_PAGE_SIZE; offset < totalCount; offset += POSTGREST_PAGE_SIZE) {
-            pageOffsets.push(offset);
+          const allRows: EvaluationRow[] = [...(((firstRes.data || []) as unknown) as EvaluationRow[])];
+          const totalCount = firstRes.count ?? allRows.length;
+
+          if (totalCount > POSTGREST_PAGE_SIZE) {
+            updateProgress(50, `جاري استكمال تحميل (${totalCount}) سجل مرفق...`);
+            const pageOffsets: number[] = [];
+            for (let offset = POSTGREST_PAGE_SIZE; offset < totalCount; offset += POSTGREST_PAGE_SIZE) {
+              pageOffsets.push(offset);
+            }
+            const pageResults = await Promise.all(
+              pageOffsets.map((offset) =>
+                supabase
+                  .from('evaluations')
+                  .select('*')
+                  .eq('is_deleted', false)
+                  .order('id', { ascending: true })
+                  .range(offset, offset + POSTGREST_PAGE_SIZE - 1)
+              )
+            );
+            for (const r of pageResults) {
+              if (r.error) throw r.error;
+              if (r.data) allRows.push(...(r.data as EvaluationRow[]));
+            }
           }
-          const pageResults = await Promise.all(
-            pageOffsets.map((offset) =>
-              supabase
-                .from('evaluations')
-                .select('*')
-                .eq('is_deleted', false)
-                .order('id', { ascending: true })
-                .range(offset, offset + POSTGREST_PAGE_SIZE - 1)
-            )
-          );
-          for (const r of pageResults) {
-            if (r.error) throw r.error;
-            if (r.data) allRows.push(...(r.data as EvaluationRow[]));
-          }
+          remoteList = allRows.map(rowToEvaluation);
         }
 
-        const remoteList = allRows.map(rowToEvaluation);
         updateProgress(82, 'جاري تحديث الذاكرة المحلية ودمج البلاغات...');
 
         saveBatchToLocalCache(remoteList);
@@ -1643,11 +1736,10 @@ export async function fetchAllEvaluations(): Promise<FixtureEvaluation[]> {
 export async function syncAllEvaluationsToFirestore(
   evaluations: FixtureEvaluation[]
 ): Promise<SyncBatchResult> {
-  const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
   const itemsToSync =
     evaluations && evaluations.length > 0 ? evaluations : getAllCachedEvaluations();
 
-  if (!secretCode) {
+  if (!isCallerAuthenticated()) {
     return {
       total: itemsToSync.length,
       synced: 0,
@@ -1664,7 +1756,8 @@ export async function syncAllEvaluationsToFirestore(
       estimatedDurationMs: Math.max(1200, itemsToSync.length * 15),
     },
     async (updateProgress) => {
-      const client = getAuthorizedSupabaseClient(secretCode);
+      const callerRole = getActiveCallerRole();
+      const leaderAuth = callerRole === 'leader' ? checkActiveLeaderAuth() : null;
       const validItems = itemsToSync.filter(
         (item) =>
           item &&
@@ -1673,7 +1766,10 @@ export async function syncAllEvaluationsToFirestore(
           !item.id.startsWith(MEDIA_DOC_PREFIX) &&
           !item.id.startsWith(CAMPUS_LIGHT_INDEX_DOC_ID) &&
           item.buildingId !== 'MEDIA_VAULT' &&
-          item.buildingId !== 'CAMPUS_GLOBAL'
+          item.buildingId !== 'CAMPUS_GLOBAL' &&
+          (callerRole !== 'leader' ||
+            !leaderAuth?.buildingId ||
+            item.buildingId.toUpperCase() === leaderAuth.buildingId.toUpperCase())
       );
 
       let synced = 0;
@@ -1706,7 +1802,7 @@ export async function syncAllEvaluationsToFirestore(
 
         try {
           if (mediaRows.length > 0) {
-            const { error: mErr } = await client
+            const { error: mErr } = await supabase
               .from('facility_media')
               .upsert(mediaRows, { onConflict: 'fixture_id,slot_key' });
             if (mErr && !firstError) {
@@ -1714,15 +1810,31 @@ export async function syncAllEvaluationsToFirestore(
             }
           }
 
-          const { error: eErr } = await client
-            .from('evaluations')
-            .upsert(evalRows, { onConflict: 'id' });
-
-          if (eErr) {
-            failed += chunk.length;
-            if (!firstError) firstError = `${eErr.code || 'DB_ERR'}: ${eErr.message}`;
+          if (callerRole === 'maintenance' || callerRole === 'cleaning') {
+            for (const row of evalRows) {
+              const { id: targetId, building_id: _b, is_deleted: _d, ...updCols } = row;
+              const { error: uErr } = await supabase
+                .from('evaluations')
+                .update(updCols)
+                .eq('id', targetId);
+              if (uErr) {
+                failed++;
+                if (!firstError) firstError = `${uErr.code || 'DB_ERR'}: ${uErr.message}`;
+              } else {
+                synced++;
+              }
+            }
           } else {
-            synced += chunk.length;
+            const { error: eErr } = await supabase
+              .from('evaluations')
+              .upsert(evalRows, { onConflict: 'id' });
+
+            if (eErr) {
+              failed += chunk.length;
+              if (!firstError) firstError = `${eErr.code || 'DB_ERR'}: ${eErr.message}`;
+            } else {
+              synced += chunk.length;
+            }
           }
         } catch (err: any) {
           failed += chunk.length;
@@ -1730,11 +1842,13 @@ export async function syncAllEvaluationsToFirestore(
         }
       }
 
-      try {
-        updateProgress(94, 'جاري مزامنة هيكل المباني والتخصيصات...');
-        await pushLocalSystemConfigsToCloud();
-      } catch (cfgErr) {
-        console.warn('[HostelsEval] System config sync warning:', cfgErr);
+      if (checkIsAdminUnlocked()) {
+        try {
+          updateProgress(94, 'جاري مزامنة هيكل المباني والتخصيصات...');
+          await pushLocalSystemConfigsToCloud();
+        } catch (cfgErr) {
+          console.warn('[HostelsEval] System config sync warning:', cfgErr);
+        }
       }
 
       return {
@@ -1748,27 +1862,34 @@ export async function syncAllEvaluationsToFirestore(
 }
 
 // ----------------------------------------------------------------------------
-// 5. Verify Cloud Write Gate Secret in Supabase
+// 5. Verify Cloud Write Permissions via Server JWT Session
 // ----------------------------------------------------------------------------
 export async function initializeCloudSecretDocument(): Promise<{
   success: boolean;
   error?: string;
   code?: string;
 }> {
-  const rawCode = getAdminRawSecurityCode() || getDecodedSecurityCode();
-  if (!rawCode) {
+  if (!checkIsAdminUnlocked()) {
     return {
       success: false,
-      error: 'غير مصرح: يجب تسجيل الدخول كمشرف للتحقق من بوابة الأمان السحابية',
+      error: 'غير مصرح: يجب تسجيل الدخول كمشرف للتحقق من جلسة الكتابة السحابية.',
     };
   }
 
   try {
-    const client = getAuthorizedSupabaseClient(rawCode);
-    const { error } = await client.from('system_config').upsert(
+    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    if (userErr || !userData?.user || userData.user.app_metadata?.app_role !== 'admin') {
+      return { success: false, error: userErr?.message || 'جلسة المشرف غير صالحة على الخادم' };
+    }
+
+    const { error } = await supabase.from('system_config').upsert(
       {
-        key: 'security_gate_verified',
-        value: { verifiedAt: new Date().toISOString(), status: 'ACTIVE' },
+        key: 'connection_probe',
+        value: {
+          probeType: 'rls_rbac_verify',
+          probedAt: new Date().toISOString(),
+          url: SUPABASE_URL,
+        },
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'key' }
@@ -1783,37 +1904,40 @@ export async function initializeCloudSecretDocument(): Promise<{
 }
 
 // ----------------------------------------------------------------------------
-// 6. Admin Handshake Verification
+// 6. Server-Side JWT & Edge Function Handshake Check
 // ----------------------------------------------------------------------------
 export async function performHiddenVaultHandshake(
-  secretKey: string,
+  _secretKey: string = '',
   hiddenCollectionName: string = 'system_config'
 ): Promise<HandshakeResult> {
   const timestamp = new Date().toISOString();
   try {
-    const effectiveSecret = getAdminRawSecurityCode() || getDecodedSecurityCode() || secretKey;
-    const client = getAuthorizedSupabaseClient(effectiveSecret);
-    const { error } = await client.from('system_config').upsert(
-      {
-        key: 'admin_vault_handshake',
-        value: {
-          authorizedRole: 'super_admin',
-          handshakeTimestamp: timestamp,
-          clientEngine: 'HostelsEval-SupabaseEngine-v3.0',
-          status: 'AUTHENTICATED_AND_ACTIVE',
-        },
-        updated_at: timestamp,
-      },
-      { onConflict: 'key' }
-    );
-
-    if (error) {
+    const health = await invokeAuthEdgeFunction({ action: 'health' });
+    if (!health.data.success) {
       return {
         success: false,
         timestamp,
         collectionName: hiddenCollectionName,
-        error: error.message,
-        code: error.code,
+        error: health.data.error || 'Edge auth health check failed',
+      };
+    }
+
+    if (!checkIsAdminUnlocked()) {
+      return {
+        success: false,
+        timestamp,
+        collectionName: hiddenCollectionName,
+        error: 'غير مصرح: يلزم تسجيل الدخول كمشرف',
+      };
+    }
+
+    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    if (userErr || userData?.user?.app_metadata?.app_role !== 'admin') {
+      return {
+        success: false,
+        timestamp,
+        collectionName: hiddenCollectionName,
+        error: userErr?.message || 'JWT role check failed',
       };
     }
 
@@ -1834,7 +1958,7 @@ export async function performHiddenVaultHandshake(
 }
 
 // ----------------------------------------------------------------------------
-// 7. Test Supabase Cloud Connectivity (Probe Read & RLS Write)
+// 7. Test Supabase Cloud Connectivity (Probe Public Read & JWT Write)
 // ----------------------------------------------------------------------------
 export async function testFirebaseCloudConnection(): Promise<CloudConnectionTestResult> {
   const startTime = Date.now();
@@ -1845,11 +1969,9 @@ export async function testFirebaseCloudConnection(): Promise<CloudConnectionTest
   let writeError: string | undefined;
   let code: string | undefined;
 
-  const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
-
-  // 1. Test Public Read
+  // 1. Test Public Safe-Column Read
   try {
-    const { count, error } = await supabase
+    const { count, error } = await publicAnonSupabase
       .from('evaluations')
       .select('id', { count: 'exact', head: true })
       .eq('is_deleted', false);
@@ -1862,16 +1984,18 @@ export async function testFirebaseCloudConnection(): Promise<CloudConnectionTest
     code = err?.code;
   }
 
-  // 2. Test Authorized Write Probe
+  // 2. Test Authorized Admin Write Probe via Signed JWT
   try {
-    const client = getAuthorizedSupabaseClient(secretCode);
-    const { error } = await client.from('system_config').upsert(
+    if (!checkIsAdminUnlocked()) {
+      throw new Error('Admin JWT session required for write probe');
+    }
+    const { error } = await supabase.from('system_config').upsert(
       {
         key: 'connection_probe',
         value: {
           probeType: 'admin_health_check',
           probedAt: new Date().toISOString(),
-          client: 'HostelsEval-Supabase-Probe',
+          client: 'HostelsEval-Supabase-JWT-Probe',
           url: SUPABASE_URL,
         },
         updated_at: new Date().toISOString(),
@@ -2171,15 +2295,13 @@ export async function resetBuildingEvaluations(
     console.warn('Failed to clear timeline during reset:', err);
   }
 
-  const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
   let remoteClearedCount = 0;
 
-  if (secretCode) {
-    const client = getAuthorizedSupabaseClient(secretCode);
+  if (checkIsAdminUnlocked()) {
     const nowIso = new Date().toISOString();
 
     try {
-      const { data: deletedRows, error } = await client
+      const { data: deletedRows, error } = await supabase
         .from('evaluations')
         .update({
           is_deleted: true,
@@ -2198,7 +2320,7 @@ export async function resetBuildingEvaluations(
         remoteClearedCount = deletedRows.length;
       }
 
-      await client
+      await supabase
         .from('facility_media')
         .delete()
         .like('fixture_id', `${bId}-%`);
@@ -2263,17 +2385,19 @@ export function exportBuildingDataAsCSV(buildingId?: string): string {
   ];
 
   const rows = filteredEvals.map((e) => [
-    `"${e.id}"`,
-    `"${e.buildingId}"`,
-    `"${e.floor}"`,
-    `"${e.wingId}"`,
-    `"${e.categoryCode}"`,
-    `"${e.fixtureTypeCode}"`,
-    `"${e.status === 'operational' ? 'سليم' : e.status === 'needs_maintenance' ? 'يحتاج صيانة' : 'عاطل'}"`,
-    `"${(e.defects || []).join(' - ')}"`,
-    `"${(e.notes || '').replace(/"/g, '""')}"`,
-    `"${e.inspectorName || 'غير محدد'}"`,
-    `"${e.updatedAt}"`,
+    sanitizeCsvCell(e.id),
+    sanitizeCsvCell(e.buildingId),
+    sanitizeCsvCell(e.floor),
+    sanitizeCsvCell(e.wingId),
+    sanitizeCsvCell(e.categoryCode),
+    sanitizeCsvCell(e.fixtureTypeCode),
+    sanitizeCsvCell(
+      e.status === 'operational' ? 'سليم' : e.status === 'needs_maintenance' ? 'يحتاج صيانة' : 'عاطل'
+    ),
+    sanitizeCsvCell((e.defects || []).join(' - ')),
+    sanitizeCsvCell(e.notes || ''),
+    sanitizeCsvCell(e.inspectorName || 'غير محدد'),
+    sanitizeCsvCell(e.updatedAt),
   ]);
 
   return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
@@ -2285,12 +2409,11 @@ export function exportBuildingDataAsCSV(buildingId?: string): string {
 export const CAMPUS_MAP_CONFIG_DOC_ID = 'GLOBAL_CAMPUS_MAP_CONFIG';
 
 export async function saveCampusMapToCloud(config: CampusMapConfig): Promise<CloudSaveResult> {
-  const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
-  if (!secretCode) {
+  if (!checkIsAdminUnlocked()) {
     return {
       success: false,
       cloudSynced: false,
-      cloudError: 'Permission denied: secret code required',
+      cloudError: 'Permission denied: Admin role required',
       code: 'permission-denied',
     };
   }
@@ -2308,8 +2431,7 @@ export async function saveCampusMapToCloud(config: CampusMapConfig): Promise<Clo
   });
 
   try {
-    const client = getAuthorizedSupabaseClient(secretCode);
-    const { error } = await client.from('system_config').upsert(
+    const { error } = await supabase.from('system_config').upsert(
       {
         key: 'campus_map_config',
         value: payloadValue,
@@ -2390,7 +2512,6 @@ const LOCAL_FACILITIES_KEY = 'hostels_custom_facilities_config_v3';
 const LOCAL_FACILITIES_TS_KEY = 'hostels_custom_facilities_updated_at';
 const LOCAL_FLAGS_KEY = 'hostels_admin_feature_flags';
 const LOCAL_FLAGS_TS_KEY = 'hostels_feature_flags_updated_at';
-const LOCAL_AUDIT_LOGS_KEY = 'hostels_admin_audit_logs';
 export const LOCAL_SITE_MAINTENANCE_KEY = 'hostels_site_maintenance_cache';
 
 export function getCachedSiteMaintenanceConfig(): SiteMaintenanceConfig {
@@ -2457,18 +2578,16 @@ async function upsertSystemConfigKey(
   value: any,
   updatedAt: string = new Date().toISOString()
 ): Promise<CloudSaveResult> {
-  const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
-  if (!secretCode) {
+  if (!checkIsAdminUnlocked()) {
     return {
       success: false,
       cloudSynced: false,
-      cloudError: 'Permission denied: secret code required for cloud config update',
+      cloudError: 'Permission denied: Admin JWT required for system_config update',
       code: 'permission-denied',
     };
   }
 
   try {
-    const client = getAuthorizedSupabaseClient(secretCode);
     let finalValue = stripUndefinedValues(value);
 
     // Concurrency-safe per-building merge when updating building_structures
@@ -2498,7 +2617,7 @@ async function upsertSystemConfigKey(
       } catch {}
     }
 
-    const { error } = await client.from('system_config').upsert(
+    const { error } = await supabase.from('system_config').upsert(
       {
         key,
         value: finalValue,
@@ -2558,19 +2677,80 @@ export async function saveFeatureFlagsToCloud(
   return upsertSystemConfigKey('feature_flags', flags, nowIso);
 }
 
+const LOCAL_AUDIT_LOGS_STORAGE_KEY = 'hostels_audit_logs';
+
+export async function appendAuditLogToCloud(entry: AuditLogEntry): Promise<CloudSaveResult> {
+  if (!isCallerAuthenticated()) {
+    return {
+      success: false,
+      cloudSynced: false,
+      cloudError: 'Permission denied: authenticated role required',
+      code: 'permission-denied',
+    };
+  }
+  try {
+    const { error } = await supabase.from('audit_logs').insert({
+      id: entry.id,
+      timestamp: entry.timestamp,
+      actor_name: entry.actorName,
+      actor_role: entry.actorRole,
+      building_id: entry.buildingId,
+      action: entry.action,
+      details: entry.details,
+    });
+    if (error) throw error;
+    return { success: true, cloudSynced: true };
+  } catch (err: any) {
+    return {
+      success: false,
+      cloudSynced: false,
+      cloudError: err?.message || 'Audit log insert failed',
+      code: err?.code,
+    };
+  }
+}
+
+export async function fetchAuditLogsFromCloud(): Promise<AuditLogEntry[]> {
+  if (!checkIsAdminUnlocked()) return [];
+  try {
+    const { data, error } = await supabase
+      .from('audit_logs')
+      .select('id, timestamp, actor_name, actor_role, building_id, action, details')
+      .order('timestamp', { ascending: false })
+      .limit(150);
+    if (error || !Array.isArray(data)) return [];
+    const mapped: AuditLogEntry[] = data.map((row: any) => ({
+      id: row.id,
+      timestamp: row.timestamp,
+      actorName: row.actor_name,
+      actorRole: row.actor_role,
+      buildingId: row.building_id,
+      action: row.action,
+      details: row.details,
+    }));
+    try {
+      localStorage.setItem(LOCAL_AUDIT_LOGS_STORAGE_KEY, JSON.stringify(mapped));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('hostels_audit_logs_updated', { detail: mapped }));
+      }
+    } catch {}
+    return mapped;
+  } catch {
+    return [];
+  }
+}
+
 export async function saveAuditLogsToCloud(
   logs: AuditLogEntry[]
 ): Promise<CloudSaveResult> {
-  return upsertSystemConfigKey(
-    'audit_logs',
-    logs.slice(0, 100),
-    new Date().toISOString()
-  );
+  if (!Array.isArray(logs) || logs.length === 0) {
+    return { success: true, cloudSynced: true };
+  }
+  return appendAuditLogToCloud(logs[0]);
 }
 
 export async function pushLocalSystemConfigsToCloud(): Promise<void> {
-  const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
-  if (!secretCode) return;
+  if (!checkIsAdminUnlocked()) return;
 
   try {
     const rawStructs = localStorage.getItem(LOCAL_STRUCTURES_KEY);
@@ -2613,20 +2793,10 @@ export async function pushLocalSystemConfigsToCloud(): Promise<void> {
       }
     }
   } catch {}
-
-  try {
-    const rawLogs = localStorage.getItem(LOCAL_AUDIT_LOGS_KEY);
-    if (rawLogs && rawLogs.trim().startsWith('[')) {
-      const parsed = JSON.parse(rawLogs);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        await upsertSystemConfigKey('audit_logs', parsed.slice(0, 100));
-      }
-    }
-  } catch {}
 }
 
 function applyRemoteConfigRow(key: string, value: any, updatedAt?: string): void {
-  const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
+  const isAdminNow = checkIsAdminUnlocked();
   const nowIso = new Date().toISOString();
 
   if (key === 'building_structures' && value && typeof value === 'object') {
@@ -2677,7 +2847,7 @@ function applyRemoteConfigRow(key: string, value: any, updatedAt?: string): void
         );
       }
 
-      if (localHasNewer && secretCode) {
+      if (localHasNewer && isAdminNow) {
         upsertSystemConfigKey('building_structures', mergedStructs, nowIso).catch(() => {});
       }
     } catch {}
@@ -2699,7 +2869,7 @@ function applyRemoteConfigRow(key: string, value: any, updatedAt?: string): void
             new CustomEvent('hostels-facilities-updated', { detail: value })
           );
         }
-      } else if (localFacsRaw && localTs > cloudTs && secretCode) {
+      } else if (localFacsRaw && localTs > cloudTs && isAdminNow) {
         upsertSystemConfigKey(
           'custom_facilities',
           JSON.parse(localFacsRaw),
@@ -2749,33 +2919,6 @@ function applyRemoteConfigRow(key: string, value: any, updatedAt?: string): void
     } catch {}
     return;
   }
-
-  if (key === 'audit_logs' && Array.isArray(value)) {
-    try {
-      const rawLocalLogs = localStorage.getItem(LOCAL_AUDIT_LOGS_KEY);
-      const localLogs: AuditLogEntry[] = rawLocalLogs ? JSON.parse(rawLocalLogs) : [];
-      const byId = new Map<string, AuditLogEntry>();
-      for (const l of localLogs) {
-        if (l && l.id) byId.set(l.id, l);
-      }
-      let added = false;
-      for (const c of value as AuditLogEntry[]) {
-        if (c && c.id && !byId.has(c.id)) {
-          byId.set(c.id, c);
-          added = true;
-        }
-      }
-      if (added) {
-        const mergedLogs = Array.from(byId.values())
-          .sort((a, b) => Date.parse(b.timestamp || '') - Date.parse(a.timestamp || ''))
-          .slice(0, 150);
-        localStorage.setItem(LOCAL_AUDIT_LOGS_KEY, JSON.stringify(mergedLogs));
-        window.dispatchEvent(
-          new CustomEvent('hostels_audit_logs_updated', { detail: mergedLogs })
-        );
-      }
-    } catch {}
-  }
 }
 
 export function subscribeToGlobalSystemConfig(): () => void {
@@ -2784,7 +2927,7 @@ export function subscribeToGlobalSystemConfig(): () => void {
 
   const handleLocalFacilitiesSaved = (e: any) => {
     const categories = e?.detail;
-    if (Array.isArray(categories) && categories.length > 0) {
+    if (Array.isArray(categories) && categories.length > 0 && checkIsAdminUnlocked()) {
       saveCustomFacilitiesToCloud(categories).catch(() => {});
     }
   };
@@ -2801,8 +2944,7 @@ export function subscribeToGlobalSystemConfig(): () => void {
     .then(({ data, error }) => {
       if (!isActive || error) return;
       if (!data || data.length === 0) {
-        const secretCode = getDecodedSecurityCode() || getAdminRawSecurityCode();
-        if (secretCode) {
+        if (checkIsAdminUnlocked()) {
           pushLocalSystemConfigsToCloud().catch(() => {});
         }
         return;
@@ -2811,6 +2953,10 @@ export function subscribeToGlobalSystemConfig(): () => void {
         applyRemoteConfigRow(row.key, row.value, row.updated_at);
       }
     });
+
+  if (checkIsAdminUnlocked()) {
+    fetchAuditLogsFromCloud().catch(() => {});
+  }
 
   // Live Realtime updates on system_config
   const channel = supabase

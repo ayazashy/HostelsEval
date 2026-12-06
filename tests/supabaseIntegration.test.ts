@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import type { FacilityMediaVaultDoc, FixtureEvaluation } from '../src/types/hostel.ts';
 import {
   evaluationToRow,
@@ -12,33 +10,6 @@ import {
 
 const SUPABASE_URL = 'https://lukqxgizskuavcbbcmib.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_6YaCxkyE-wtKIhViUPsZlQ_dqA_6IUZ';
-
-function decodeWriteGateSecretForTest(): string {
-  const gatePath = path.resolve(process.cwd(), 'src', 'utils', 'securityGate.ts');
-  const gateSource = fs.readFileSync(gatePath, 'utf8');
-  const maskMatch = gateSource.match(/const\s+GATE_MASK\s*=\s*\[([^\]]+)\]/);
-  const payloadMatch = gateSource.match(/const\s+GATE_PAYLOAD_BYTES\s*=\s*\[([\s\S]*?)\]/);
-  assert.ok(maskMatch && payloadMatch, 'Security gate byte schedule must exist');
-
-  const mask = maskMatch[1]
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((n) => Number(n));
-  const payload = payloadMatch[1]
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((n) => Number(n));
-
-  return payload
-    .map((val, idx) => {
-      const m = mask[idx % mask.length];
-      const rot = ((val >> 3) | ((val & 0x07) << 5)) & 0xff;
-      return String.fromCharCode(rot ^ m);
-    })
-    .join('');
-}
 
 test('evaluationToRow <-> rowToEvaluation round-trips cleanly and omits generated ticket_status', () => {
   const sampleEval: FixtureEvaluation = {
@@ -195,17 +166,17 @@ test('vaultToMediaRows <-> mediaRowsToVault round-trips all media slot types', (
   );
 });
 
-test('Live Supabase RLS blocks unauthenticated POST, allows write-gate UPSERT, and allows public GET', async () => {
+test('Live Supabase RLS blocks unauthenticated POST and exposes only safe system_config keys publicly', async () => {
   const probePayload = {
-    key: 'connection_probe',
+    key: 'site_maintenance',
     value: {
-      probeType: 'integration_test',
-      probedAt: new Date().toISOString(),
+      enabled: false,
+      allowedRoles: ['admin', 'public'],
     },
     updated_at: new Date().toISOString(),
   };
 
-  // 1. Unauthenticated POST without x-hostels-secret MUST fail with 401/403
+  // 1. Unauthenticated POST MUST fail with 401/403
   const unauthRes = await fetch(`${SUPABASE_URL}/rest/v1/system_config`, {
     method: 'POST',
     headers: {
@@ -217,30 +188,12 @@ test('Live Supabase RLS blocks unauthenticated POST, allows write-gate UPSERT, a
   });
   assert.ok(
     unauthRes.status === 401 || unauthRes.status === 403,
-    `Expected 401/403 without write secret, got HTTP ${unauthRes.status}`
+    `Expected 401/403 without admin JWT, got HTTP ${unauthRes.status}`
   );
 
-  // 2. Authenticated UPSERT with runtime-decoded x-hostels-secret MUST succeed (200/201)
-  const writeSecret = decodeWriteGateSecretForTest();
-  const authRes = await fetch(`${SUPABASE_URL}/rest/v1/system_config?on_conflict=key`, {
-    method: 'POST',
-    headers: {
-      apikey: SUPABASE_PUBLISHABLE_KEY,
-      'x-hostels-secret': writeSecret,
-      'Content-Type': 'application/json',
-      Prefer: 'resolution=merge-duplicates,return=representation',
-    },
-    body: JSON.stringify(probePayload),
-  });
-  const authBodyText = await authRes.text();
-  assert.ok(
-    authRes.status === 200 || authRes.status === 201,
-    `Expected 200/201 with valid write secret, got HTTP ${authRes.status}: ${authBodyText}`
-  );
-
-  // 3. Public GET returns the connection_probe row
-  const readRes = await fetch(
-    `${SUPABASE_URL}/rest/v1/system_config?key=eq.connection_probe&select=key,value,updated_at`,
+  // 2. Public GET on site_maintenance succeeds (200)
+  const readPublicRes = await fetch(
+    `${SUPABASE_URL}/rest/v1/system_config?key=eq.site_maintenance&select=key,value,updated_at`,
     {
       method: 'GET',
       headers: {
@@ -248,9 +201,21 @@ test('Live Supabase RLS blocks unauthenticated POST, allows write-gate UPSERT, a
       },
     }
   );
-  assert.equal(readRes.status, 200);
-  const rows = (await readRes.json()) as Array<{ key: string; value: { probeType?: string } }>;
-  assert.ok(Array.isArray(rows) && rows.length === 1);
-  assert.equal(rows[0].key, 'connection_probe');
-  assert.equal(rows[0].value.probeType, 'integration_test');
+  assert.equal(readPublicRes.status, 200);
+  const rows = (await readPublicRes.json()) as Array<{ key: string }>;
+  assert.ok(Array.isArray(rows));
+
+  // 3. Public GET on non-public system_config key returns empty []
+  const readPrivateCfg = await fetch(
+    `${SUPABASE_URL}/rest/v1/system_config?key=eq.connection_probe&select=key,value`,
+    {
+      method: 'GET',
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+      },
+    }
+  );
+  assert.equal(readPrivateCfg.status, 200);
+  const privRows = (await readPrivateCfg.json()) as Array<{ key: string }>;
+  assert.equal(privRows.length, 0);
 });

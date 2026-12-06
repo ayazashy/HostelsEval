@@ -25,6 +25,9 @@ import { OfficialReportModal } from './components/Reports/OfficialReportModal';
 import { AdminGateway } from './components/Admin/AdminGateway';
 import { AdminPanel } from './components/Admin/AdminPanel';
 import {
+  hydrateVerifiedAuthSession,
+} from './utils/sessionStore';
+import {
   isAdminUnlocked,
   lockAdminWorkspace,
   getActiveLeaderAuth,
@@ -78,61 +81,19 @@ function isViewAuthorized(
 }
 
 export function App() {
-  const [isAdmin, setIsAdmin] = useState<boolean>(() => isAdminUnlocked());
-  const [auth, setAuth] = useState<BuildingLeaderAuth | null>(() => getActiveLeaderAuth());
-  const [maintenanceAuth, setMaintenanceAuth] = useState<MaintenanceAuth | null>(() =>
-    getActiveMaintenanceAuth()
-  );
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [auth, setAuth] = useState<BuildingLeaderAuth | null>(null);
+  const [maintenanceAuth, setMaintenanceAuth] = useState<MaintenanceAuth | null>(null);
   const [featureFlags, setFeatureFlags] = useState<AdminFeatureFlags>(getFeatureFlags());
-
-  const [activeView, setActiveView] = useState<AppViewMode>(() => {
-    const adminNow = isAdminUnlocked();
-    const leaderNow = getActiveLeaderAuth();
-    const maintNow = getActiveMaintenanceAuth();
-    try {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('evaluate') && (adminNow || leaderNow)) {
-        return 'leader_portal';
-      }
-      const saved = localStorage.getItem('hostels_active_view') as AppViewMode | null;
-      if (
-        saved &&
-        [
-          'campus',
-          'leaders_kpi',
-          'building_detail',
-          'leader_portal',
-          'maintenance_portal',
-          'admin_panel',
-        ].includes(saved) &&
-        isViewAuthorized(saved, adminNow, leaderNow, maintNow)
-      ) {
-        return saved;
-      }
-    } catch {}
-    if (maintNow) {
-      return maintNow.role === 'viewer' ? 'leaders_kpi' : 'maintenance_portal';
-    }
-    if (leaderNow) return 'leader_portal';
-    if (adminNow) return 'admin_panel';
-    return 'campus';
-  });
-
+  const [activeView, setActiveView] = useState<AppViewMode>('campus');
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>(() => {
     try {
-      const adminNow = isAdminUnlocked();
-      const activeAuth = getActiveLeaderAuth();
-      if (activeAuth?.buildingId && !adminNow) {
-        return activeAuth.buildingId;
-      }
-
       const params = new URLSearchParams(window.location.search);
       const evalBld = params.get('evaluate')?.toUpperCase();
       if (evalBld && /^B\d{2}$/.test(evalBld)) return evalBld;
 
-      if (activeAuth?.buildingId) return activeAuth.buildingId;
       const saved = localStorage.getItem('hostels_selected_building_id');
-      if (saved) return saved;
+      if (saved && /^B\d{2}$/.test(saved)) return saved;
     } catch {}
     return 'B14';
   });
@@ -200,14 +161,58 @@ export function App() {
     } catch {}
   };
 
-  // Earliest Single-Request Maintenance Gate (runs BEFORE any data or map fetches)
+  // Earliest Boot Verification: Server JWT Session + Single-Request Maintenance Gate
   useEffect(() => {
     let active = true;
-    fetchSiteMaintenanceConfig().then((cfg) => {
-      if (!active) return;
-      setSiteMaintenance(cfg);
-      setMaintenanceChecked(true);
-    });
+
+    Promise.all([hydrateVerifiedAuthSession(), fetchSiteMaintenanceConfig()]).then(
+      ([, cfg]) => {
+        if (!active) return;
+        const adminNow = isAdminUnlocked();
+        const leaderNow = getActiveLeaderAuth();
+        const maintNow = getActiveMaintenanceAuth();
+
+        setIsAdmin(adminNow);
+        setAuth(leaderNow);
+        setMaintenanceAuth(maintNow);
+
+        if (leaderNow?.buildingId && !adminNow) {
+          setSelectedBuildingId(leaderNow.buildingId);
+        }
+
+        let initialView: AppViewMode = 'campus';
+        try {
+          const params = new URLSearchParams(window.location.search);
+          const saved = localStorage.getItem('hostels_active_view') as AppViewMode | null;
+          if (params.get('evaluate') && (adminNow || leaderNow)) {
+            initialView = 'leader_portal';
+          } else if (
+            saved &&
+            [
+              'campus',
+              'leaders_kpi',
+              'building_detail',
+              'leader_portal',
+              'maintenance_portal',
+              'admin_panel',
+            ].includes(saved) &&
+            isViewAuthorized(saved, adminNow, leaderNow, maintNow)
+          ) {
+            initialView = saved;
+          } else if (maintNow) {
+            initialView = maintNow.role === 'viewer' ? 'leaders_kpi' : 'maintenance_portal';
+          } else if (leaderNow) {
+            initialView = 'leader_portal';
+          } else if (adminNow) {
+            initialView = 'admin_panel';
+          }
+        } catch {}
+
+        setActiveView(initialView);
+        setSiteMaintenance(cfg);
+        setMaintenanceChecked(true);
+      }
+    );
 
     const handleMaintenanceUpdated = (e: any) => {
       if (e?.detail && typeof e.detail === 'object') {

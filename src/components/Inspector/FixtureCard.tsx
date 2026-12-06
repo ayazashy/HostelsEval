@@ -31,6 +31,10 @@ import {
   evaluateClosedTicket,
   fetchFacilityMediaOnDemand,
 } from '../../services/firestoreService';
+import {
+  sanitizeSafeHttpUrl,
+  sanitizeSafeMediaDataUrl,
+} from '../../utils/urlSanitizer';
 import { ImageViewerModal, MediaGalleryEntry } from '../Common/ImageViewerModal';
 import { OnDemandPhotoSlot } from '../Common/OnDemandPhotoSlot';
 import {
@@ -789,9 +793,9 @@ export const FixtureCard: React.FC<FixtureCardProps> = ({
                   ماكسمو #{ticket.maximoNumber}
                 </span>
               )}
-              {ticket?.maximoUrl && (
+              {sanitizeSafeHttpUrl(ticket?.maximoUrl) && (
                 <a
-                  href={ticket.maximoUrl}
+                  href={sanitizeSafeHttpUrl(ticket?.maximoUrl)}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={(e) => e.stopPropagation()}
@@ -1091,7 +1095,7 @@ export const FixtureCard: React.FC<FixtureCardProps> = ({
                       />
                     ) : (
                       <a
-                        href={item.url}
+                        href={sanitizeSafeMediaDataUrl(item.url) || '#'}
                         download={item.name || 'document.pdf'}
                         className="w-full h-full flex flex-col items-center justify-center bg-rose-50 text-rose-700 text-[10px] font-bold p-1 text-center leading-tight"
                       >
@@ -1332,9 +1336,9 @@ export const FixtureCard: React.FC<FixtureCardProps> = ({
                         </button>
                       )}
 
-                      {ticket.maximoUrl && (
+                      {sanitizeSafeHttpUrl(ticket.maximoUrl) && (
                         <a
-                          href={ticket.maximoUrl}
+                          href={sanitizeSafeHttpUrl(ticket.maximoUrl)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] inline-flex items-center gap-1 transition"
@@ -1534,9 +1538,9 @@ export const FixtureCard: React.FC<FixtureCardProps> = ({
                                 ماكسمو #{ev.maximoNumber}
                               </span>
                             )}
-                            {ev.maximoUrl && (
+                            {sanitizeSafeHttpUrl(ev.maximoUrl) && (
                               <a
-                                href={ev.maximoUrl}
+                                href={sanitizeSafeHttpUrl(ev.maximoUrl)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="text-[10px] font-bold text-blue-600 underline inline-flex items-center gap-0.5"

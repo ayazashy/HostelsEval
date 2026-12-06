@@ -178,6 +178,8 @@ export function rowToEvaluation(row: EvaluationRow): FixtureEvaluation {
   }
   if (row.maintenance_ticket) {
     result.maintenanceTicket = row.maintenance_ticket;
+  } else if (row.ticket_status) {
+    result.maintenanceTicket = { status: row.ticket_status };
   }
   if (row.inspector_name) result.inspectorName = row.inspector_name;
   if (row.inspector_id) result.inspectorId = row.inspector_id;

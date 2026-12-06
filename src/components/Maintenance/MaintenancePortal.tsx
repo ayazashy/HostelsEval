@@ -29,6 +29,7 @@ import {
   appendFacilityChatMessage,
   fetchFacilityMediaOnDemand,
 } from '../../services/firestoreService';
+import { sanitizeSafeHttpUrl } from '../../utils/urlSanitizer';
 import { getFeatureFlags } from '../../services/authService';
 import {
   processFacilityMediaFile,
@@ -1420,9 +1421,9 @@ export const MaintenancePortal: React.FC<MaintenancePortalProps> = ({
                           placeholder="رابط البلاغ في ماكسمو (https://...)"
                           className="flex-1 bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-[11px] font-mono text-slate-900 focus:border-blue-500 focus:outline-none text-left min-w-0"
                         />
-                        {ticket?.maximoUrl && (
+                        {sanitizeSafeHttpUrl(ticket?.maximoUrl) && (
                           <a
-                            href={ticket.maximoUrl}
+                            href={sanitizeSafeHttpUrl(ticket?.maximoUrl)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-[11px] font-bold flex items-center gap-1 shrink-0"

@@ -10,6 +10,7 @@ import {
   fetchFacilityMediaOnDemand,
   appendFacilityChatMessage,
 } from '../../services/firestoreService';
+import { sanitizeSafeHttpUrl } from '../../utils/urlSanitizer';
 import { compressAndWatermarkImage, formatStandardDate } from '../../utils/imageCompressor';
 import {
   DEFECT_TAGS,
@@ -624,9 +625,9 @@ export const EvaluationGateModal: React.FC<EvaluationGateModalProps> = ({
                   </button>
                 )}
 
-                {ticket?.maximoUrl && (
+                {sanitizeSafeHttpUrl(ticket?.maximoUrl) && (
                   <a
-                    href={ticket.maximoUrl}
+                    href={sanitizeSafeHttpUrl(ticket?.maximoUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold transition shadow-xs"

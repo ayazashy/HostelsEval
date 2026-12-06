@@ -1,7 +1,7 @@
 // ============================================================================
-// HostelsEval — Cryptographic Gatekeeper, Leader Credentials & In-Memory Vault
-// Zero hardcoded passwords • In-Memory Session Unlocking • Distinct Leader Codes
-// Protected by AES-256-GCM + PBKDF2 (100,000 iterations) Master Password
+// HostelsEval — Server-Verified Authentication & Audit Service
+// All credential checks run server-side in Supabase Edge Function (`auth-login`)
+// Zero password hashes, ciphertexts, or write secrets shipped in client bundle
 // ============================================================================
 
 import {
@@ -11,29 +11,23 @@ import {
   LeaderAccount,
   AuditLogEntry,
 } from '../types/hostel';
+import { supabase, invokeAuthEdgeFunction } from './dataConnector';
 import {
-  unlockAdminVaultWithPassword,
-  DecryptedAdminVault,
-} from '../utils/cryptoVault';
-import {
-  AUTH_HASH_SALT,
-  MAINTENANCE_CODE_HASH,
-  CLEANING_CODE_HASH,
-  VIEWER_CODE_HASH,
-  LEADER_CODE_HASHES,
-} from '../config/authHashes';
-import {
+  VerifiedAdminSession,
   checkIsAdminUnlocked,
   getAdminVaultSession as getSessionVault,
-  setAdminSession,
+  setVerifiedAdminSession,
   clearAdminSession,
   checkActiveLeaderAuth,
-  setLeaderSession,
+  setVerifiedLeaderSession,
   clearLeaderSession,
   checkActiveMaintenanceAuth,
-  setMaintenanceSession,
+  setVerifiedMaintenanceSession,
   clearMaintenanceSession,
+  isCallerAuthenticated,
 } from '../utils/sessionStore';
+
+export type DecryptedAdminVault = VerifiedAdminSession;
 
 // Initial Feature Flags State
 const DEFAULT_FEATURE_FLAGS: AdminFeatureFlags = {
@@ -41,13 +35,12 @@ const DEFAULT_FEATURE_FLAGS: AdminFeatureFlags = {
   enableLeaderAudits: true,
   enablePhotoCapture: true,
   enableOfficialReports: true,
-  enablePublicView: true, // Landing page with 3D visualization and dashboard is public by default
+  enablePublicView: true,
   requireMaintenanceClosurePhoto: true,
 };
 
 const FEATURE_FLAGS_KEY = 'hostels_admin_feature_flags';
 const AUDIT_LOGS_KEY = 'hostels_audit_logs';
-const ADMIN_CREDENTIALS_CACHE_KEY = 'hostels_admin_credentials_cache';
 
 export interface PrivateCredentialsBundle {
   maintenance?: string;
@@ -56,20 +49,19 @@ export interface PrivateCredentialsBundle {
   leaders?: Record<string, string>;
 }
 
-// Optional gitignored local credentials file (bundled only when present locally; {} in public repo)
+// Optional gitignored local credentials file (never persisted to localStorage; {} in public builds)
 const localCredsModules = import.meta.glob('../config/credentials.local.json', {
   eager: true,
 }) as Record<string, { default?: PrivateCredentialsBundle } & PrivateCredentialsBundle>;
 
+let inMemoryAdminImportedCreds: PrivateCredentialsBundle | null = null;
+
 function loadLocalCredentialsBundle(): PrivateCredentialsBundle | null {
+  if (inMemoryAdminImportedCreds) return inMemoryAdminImportedCreds;
   const firstMod = Object.values(localCredsModules)[0];
   if (firstMod) {
     return (firstMod.default || firstMod) as PrivateCredentialsBundle;
   }
-  try {
-    const raw = localStorage.getItem(ADMIN_CREDENTIALS_CACHE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch {}
   return null;
 }
 
@@ -80,21 +72,10 @@ export function getAdminVisibleCredentials(): PrivateCredentialsBundle | null {
 
 export function saveAdminImportedCredentials(bundle: PrivateCredentialsBundle): void {
   if (!checkIsAdminUnlocked()) return;
-  try {
-    localStorage.setItem(ADMIN_CREDENTIALS_CACHE_KEY, JSON.stringify(bundle));
-  } catch {}
+  inMemoryAdminImportedCreds = bundle;
 }
 
-async function computeSaltedSha256(value: string): Promise<string> {
-  const payload = `${AUTH_HASH_SALT}:${value.trim().toLowerCase()}`;
-  const bytes = new TextEncoder().encode(payload);
-  const digest = await window.crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-// 34 Building Leader Accounts (No plaintext codes stored in public repo)
+// 34 Building Leader Accounts (Display directory only; zero secrets stored)
 export const BUILDING_LEADER_ACCOUNTS: LeaderAccount[] = Array.from(
   { length: 34 },
   (_, idx) => {
@@ -110,92 +91,98 @@ export const BUILDING_LEADER_ACCOUNTS: LeaderAccount[] = Array.from(
   }
 );
 
-// 1. Admin Gateway: Verify and Unlock using Cryptographic Vault
+// 1. Admin Gateway: Server-Verified Login
 export async function unlockAdminWorkspace(passwordInput: string): Promise<{
   success: boolean;
   error?: string;
-  vault?: DecryptedAdminVault;
+  vault?: VerifiedAdminSession;
 }> {
   if (!passwordInput || !passwordInput.trim()) {
     return { success: false, error: 'يرجى إدخال كلمة مرور المشرف' };
   }
 
-  // Cryptographic attempt to decrypt AES-256-GCM payload using PBKDF2 key derivation
-  const result = await unlockAdminVaultWithPassword(passwordInput.trim());
+  try {
+    const { data } = await invokeAuthEdgeFunction({
+      action: 'login',
+      mode: 'admin',
+      password: passwordInput.trim(),
+    });
 
-  if (!result.success || !result.vault) {
+    if (!data.success || !data.session?.access_token || data.role !== 'admin') {
+      return {
+        success: false,
+        error: data.error || 'كلمة المرور غير صحيحة. الوصول محظور وغير مصرح به.',
+      };
+    }
+
+    const { error: sessionErr } = await supabase.auth.setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+    });
+    if (sessionErr) {
+      return {
+        success: false,
+        error: 'تعذر تفعيل جلسة الدخول السحابية للمشرف.',
+      };
+    }
+
+    clearLeaderSession();
+    clearMaintenanceSession();
+    const adminSession: VerifiedAdminSession = {
+      role: 'super_admin',
+      username: 'المشرف العام',
+      authenticatedAt: new Date().toISOString(),
+    };
+    setVerifiedAdminSession(adminSession);
+
     logAuditEvent({
-      actorName: 'مجهول (محاولة دخول)',
+      actorName: 'المشرف العام (Admin)',
       actorRole: 'admin',
       buildingId: 'ALL',
       action: 'admin_unlocked',
-      details: 'فشل فك تشفير خزينة المشرف: كلمة المرور غير صحيحة أو تم التلاعب بها',
+      details: 'تم تسجيل دخول المشرف العام عبر بوابة التوثيق السحابية بنجاح',
     });
+
+    return { success: true, vault: adminSession };
+  } catch {
     return {
       success: false,
-      error: 'كلمة المرور غير صحيحة. الوصول محظور وغير مصرح به.',
+      error: 'تعذر الاتصال بخادم التحقق. يرجى المحاولة مجدداً.',
     };
   }
-
-  // Master password is confirmed authentic: clear conflicting sessions and initialize admin session
-  clearLeaderSession();
-  clearMaintenanceSession();
-  setAdminSession(result.vault);
-
-  logAuditEvent({
-    actorName: 'المشرف العام (Admin)',
-    actorRole: 'admin',
-    buildingId: 'ALL',
-    action: 'admin_unlocked',
-    details: `تم فك تشفير لوحة المشرف بنجاح (المفتاح السري: ${result.vault.secretStringKey.substring(0, 10)}...)`,
-  });
-
-  // Execute covert handshake request to Firebase immediately using dynamic import
-  import('./firestoreService').then(({ performHiddenVaultHandshake }) => {
-    performHiddenVaultHandshake(
-      result.vault!.secretStringKey,
-      result.vault!.hiddenCollectionName
-    ).then((handshake) => {
-      if (handshake.success) {
-        logAuditEvent({
-          actorName: 'المشرف العام (نظام الربط السحابي)',
-          actorRole: 'admin',
-          buildingId: 'ALL',
-          action: 'cloud_sync',
-          details: `تم توثيق الاتصال السحابي بالمجموعة المخفية (${handshake.collectionName}) بنجاح`,
-        });
-      } else {
-        console.warn(
-          `[Covert Handshake Alert] Handshake to ${handshake.collectionName} returned:`,
-          handshake.error
-        );
-      }
-    });
-  }).catch((err) => console.warn('Deferred handshake failed:', err));
-
-  return { success: true, vault: result.vault };
 }
 
 export function isAdminUnlocked(): boolean {
   return checkIsAdminUnlocked();
 }
 
-export function getAdminVaultSession(): DecryptedAdminVault | null {
+export function getAdminVaultSession(): VerifiedAdminSession | null {
   return getSessionVault();
 }
 
 export function lockAdminWorkspace(): void {
+  const tokenPromise = supabase.auth.getSession().then(({ data }) => data?.session?.access_token);
+  inMemoryAdminImportedCreds = null;
   clearAdminSession();
   clearLeaderSession();
   clearMaintenanceSession();
+
   try {
     localStorage.removeItem('hostels_active_view');
     localStorage.removeItem('hostels_selected_building_id');
-  } catch (err) {
-    console.warn('Failed to clear sessions:', err);
-  }
+  } catch {}
+
+  tokenPromise
+    .then((token) => {
+      if (token) {
+        invokeAuthEdgeFunction({ action: 'logout' }, token).catch(() => {});
+      }
+      return supabase.auth.signOut();
+    })
+    .catch(() => {});
 }
 
+// 2. Maintenance / Cleaning / Read-Only Viewer Login (Server-Verified)
 export async function loginMaintenanceWithCode(
   enteredCode: string,
   technicianName?: string,
@@ -209,153 +196,185 @@ export async function loginMaintenanceWithCode(
     };
   }
 
-  const targetHash =
-    role === 'cleaning'
-      ? CLEANING_CODE_HASH
-      : role === 'viewer'
-      ? VIEWER_CODE_HASH
-      : MAINTENANCE_CODE_HASH;
-  const enteredHash = await computeSaltedSha256(cleanEntered);
-  const isMatch = enteredHash === targetHash;
+  try {
+    const { data } = await invokeAuthEdgeFunction({
+      action: 'login',
+      mode: role,
+      code: cleanEntered,
+    });
 
-  if (!isMatch) {
+    if (!data.success || !data.session?.access_token || data.role !== role) {
+      return {
+        success: false,
+        error:
+          data.error ||
+          (role === 'cleaning'
+            ? 'كود دخول قسم النظافة ومكافحة الآفات غير صحيح.'
+            : role === 'viewer'
+            ? 'كود دخول متابعة الأداء والمؤشرات غير صحيح.'
+            : 'كود دخول الصيانة غير صحيح.'),
+      };
+    }
+
+    const { error: sessionErr } = await supabase.auth.setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+    });
+    if (sessionErr) {
+      return {
+        success: false,
+        error: 'تعذر تفعيل جلسة الدخول السحابية.',
+      };
+    }
+
+    const defaultName =
+      role === 'cleaning'
+        ? 'فريق النظافة ومكافحة الآفات'
+        : role === 'viewer'
+        ? 'متابع الأداء والمؤشرات (عرض فقط)'
+        : 'فريق الصيانة المكثفة وماكسمو';
+
+    const authData: MaintenanceAuth = {
+      technicianName: technicianName?.trim() || defaultName,
+      role,
+      isAuthenticated: true,
+      token: 'jwt_verified',
+    };
+
+    clearAdminSession();
+    clearLeaderSession();
+    setVerifiedMaintenanceSession(authData);
+
+    if (role !== 'viewer') {
+      logAuditEvent({
+        actorName: authData.technicianName,
+        actorRole: 'maintenance',
+        buildingId: 'ALL',
+        action: 'maintenance_update',
+        details:
+          role === 'cleaning'
+            ? 'دخول حساب الخدمات لبوابة النظافة ومكافحة الآفات'
+            : 'دخول حساب الصيانة لبوابة متابعة البلاغات وماكسمو',
+      });
+    }
+
+    return { success: true, auth: authData };
+  } catch {
     return {
       success: false,
-      error:
-        role === 'cleaning'
-          ? 'كود دخول قسم النظافة ومكافحة الآفات غير صحيح. يرجى التحقق والمحاولة مجدداً.'
-          : role === 'viewer'
-          ? 'كود دخول متابعة الأداء والمؤشرات غير صحيح. يرجى التحقق والمحاولة مجدداً.'
-          : 'كود دخول الصيانة غير صحيح. يرجى التحقق والمحاولة مجدداً.',
+      error: 'تعذر الاتصال بخادم التحقق. يرجى المحاولة مجدداً.',
     };
   }
-
-  const defaultName =
-    role === 'cleaning'
-      ? 'فريق النظافة ومكافحة الآفات'
-      : role === 'viewer'
-      ? 'متابع الأداء والمؤشرات (عرض فقط)'
-      : 'فريق الصيانة المكثفة وماكسمو';
-
-  const authData: MaintenanceAuth = {
-    technicianName: technicianName?.trim() || defaultName,
-    role,
-    isAuthenticated: true,
-    token: `${role}_${Date.now()}`,
-  };
-
-  // Single active role enforcement: clear conflicting Admin/Leader sessions
-  clearAdminSession();
-  clearLeaderSession();
-  setMaintenanceSession(authData);
-
-  logAuditEvent({
-    actorName: authData.technicianName,
-    actorRole: 'maintenance',
-    buildingId: 'ALL',
-    action: 'maintenance_update',
-    details:
-      role === 'cleaning'
-        ? 'دخول حساب الخدمات لبوابة النظافة ومكافحة الحشرات والقوارض'
-        : role === 'viewer'
-        ? 'دخول حساب متابعة الأداء والمؤشرات (صلاحية قراءة وعرض فقط بدون تعديل)'
-        : 'دخول حساب الصيانة لبوابة متابعة البلاغات وماكسمو',
-  });
-
-  return { success: true, auth: authData };
 }
 
 export function getActiveMaintenanceAuth(): MaintenanceAuth | null {
   return checkActiveMaintenanceAuth();
 }
 
-// 2. Building Leader Authentication (Salted SHA-256 Verification)
+// 3. Building Leader Authentication (Server-Verified + Building-Scoped JWT)
 export async function loginBuildingLeaderWithCode(
   buildingId: string,
   enteredCode: string,
   inspectorName?: string
 ): Promise<{ success: boolean; error?: string; auth?: BuildingLeaderAuth }> {
-  const bId = buildingId.toUpperCase();
+  const bId = buildingId.trim().toUpperCase();
+  const cleanEntered = enteredCode.trim();
+  if (!cleanEntered) {
+    return { success: false, error: 'يرجى إدخال كود الدخول أولاً.' };
+  }
+
   const account = BUILDING_LEADER_ACCOUNTS.find(
     (acc) => acc.buildingId.toUpperCase() === bId
   );
-
   if (!account) {
     return { success: false, error: 'المبنى المحدد غير موجود في السجل' };
   }
 
-  const targetHash = LEADER_CODE_HASHES[bId];
-  if (!targetHash) {
-    return { success: false, error: 'لا يوجد كود مسجل لهذا المبنى' };
-  }
+  try {
+    const { data } = await invokeAuthEdgeFunction({
+      action: 'login',
+      mode: 'leader',
+      buildingId: bId,
+      code: cleanEntered,
+    });
 
-  const cleanEntered = enteredCode.trim().toLowerCase();
-  const fullCandidate = cleanEntered.startsWith(`${bId.toLowerCase()}-`)
-    ? cleanEntered
-    : `${bId.toLowerCase()}-${cleanEntered}`;
+    if (!data.success || !data.session?.access_token || data.role !== 'leader') {
+      return {
+        success: false,
+        error:
+          data.error ||
+          `كود الدخول غير صحيح لمبنى ${buildingId}. يرجى التحقق والمحاولة مجدداً.`,
+      };
+    }
 
-  const [directHash, prefixedHash] = await Promise.all([
-    computeSaltedSha256(cleanEntered),
-    computeSaltedSha256(fullCandidate),
-  ]);
+    const { error: sessionErr } = await supabase.auth.setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+    });
+    if (sessionErr) {
+      return {
+        success: false,
+        error: 'تعذر تفعيل جلسة رائد المبنى السحابية.',
+      };
+    }
 
-  const isMatch = directHash === targetHash || prefixedHash === targetHash;
+    const authoritativeBId = (data.buildingId || account.buildingId).toUpperCase();
+    const authData: BuildingLeaderAuth = {
+      buildingId: authoritativeBId,
+      leaderName: inspectorName?.trim() || account.leaderName,
+      isAuthenticated: true,
+      isImpersonated: false,
+    };
 
-  if (!isMatch) {
+    clearAdminSession();
+    clearMaintenanceSession();
+    setVerifiedLeaderSession(authData);
+
+    logAuditEvent({
+      actorName: authData.leaderName,
+      actorRole: 'leader',
+      buildingId: authData.buildingId,
+      action: 'inspection_saved',
+      details: `دخول رائد المبنى عبر بوابة التوثيق (${authData.buildingId})`,
+    });
+
+    return { success: true, auth: authData };
+  } catch {
     return {
       success: false,
-      error: `كود الدخول غير صحيح لمبنى ${buildingId}. يرجى التحقق والمحاولة مجدداً.`,
+      error: 'تعذر الاتصال بخادم التحقق. يرجى المحاولة مجدداً.',
     };
   }
-
-  const authData: BuildingLeaderAuth = {
-    buildingId: account.buildingId,
-    leaderName: inspectorName?.trim() || account.leaderName,
-    isAuthenticated: true,
-    isImpersonated: false,
-    token: `lead_${Date.now()}_${account.buildingId}`,
-  };
-
-  // Single active role enforcement: clear conflicting Admin/Maintenance sessions
-  clearAdminSession();
-  clearMaintenanceSession();
-  setLeaderSession(authData);
-
-  logAuditEvent({
-    actorName: authData.leaderName,
-    actorRole: 'leader',
-    buildingId: authData.buildingId,
-    action: 'inspection_saved',
-    details: `دخول رائد المبنى بالكود المخصص (${authData.buildingId})`,
-  });
-
-  return { success: true, auth: authData };
 }
 
-// 3. Admin Impersonation: Seamlessly log in as any Building Leader
+// 4. Admin Impersonation (Strictly guarded by verified Admin JWT)
 export function impersonateBuildingLeader(buildingId: string): BuildingLeaderAuth {
+  if (!checkIsAdminUnlocked()) {
+    throw new Error('Unauthorized: Admin session required for leader impersonation.');
+  }
+
+  const normalizedBId = buildingId.trim().toUpperCase();
   const account = BUILDING_LEADER_ACCOUNTS.find(
-    (acc) => acc.buildingId.toUpperCase() === buildingId.toUpperCase()
+    (acc) => acc.buildingId.toUpperCase() === normalizedBId
   );
 
   const authData: BuildingLeaderAuth = {
-    buildingId: account ? account.buildingId : buildingId,
+    buildingId: account ? account.buildingId : normalizedBId,
     leaderName: account
       ? `${account.leaderName} (بصلاحية المشرف)`
-      : `رائد ${buildingId} (بصلاحية المشرف)`,
+      : `رائد ${normalizedBId} (بصلاحية المشرف)`,
     isAuthenticated: true,
     isImpersonated: true,
-    token: `impersonated_${Date.now()}_${buildingId}`,
   };
 
-  setLeaderSession(authData);
+  setVerifiedLeaderSession(authData);
 
   logAuditEvent({
     actorName: 'المشرف العام (Admin)',
     actorRole: 'impersonated',
-    buildingId,
+    buildingId: authData.buildingId,
     action: 'impersonation_started',
-    details: `المشرف تقمص دور رائد ${buildingId} لمراجعة وتدقيق البيانات الميدانية`,
+    details: `المشرف استعرض لوحة رائد ${authData.buildingId} لمراجعة البيانات الميدانية`,
   });
 
   return authData;
@@ -372,7 +391,7 @@ export function getActiveLeaderAuth(): BuildingLeaderAuth | null {
   return checkActiveLeaderAuth();
 }
 
-// 4. Feature Flags Management (Cloud-Synchronized across all devices)
+// 5. Feature Flags Management (Cloud-Synchronized across all devices)
 export function getFeatureFlags(): AdminFeatureFlags {
   try {
     const raw = localStorage.getItem(FEATURE_FLAGS_KEY);
@@ -390,24 +409,24 @@ export function saveFeatureFlags(flags: AdminFeatureFlags, pushToCloud: boolean 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('hostels_feature_flags_updated', { detail: flags }));
     }
-    if (pushToCloud) {
+    if (pushToCloud && checkIsAdminUnlocked()) {
       import('./firestoreService')
         .then(({ saveFeatureFlagsToCloud }) => saveFeatureFlagsToCloud(flags))
         .catch(() => {});
+      logAuditEvent({
+        actorName: 'المشرف العام (Admin)',
+        actorRole: 'admin',
+        buildingId: 'ALL',
+        action: 'feature_toggled',
+        details: 'تم تحديث إعدادات وميزات النظام',
+      });
     }
-    logAuditEvent({
-      actorName: 'المشرف العام (Admin)',
-      actorRole: 'admin',
-      buildingId: 'ALL',
-      action: 'feature_toggled',
-      details: `تم تحديث صلاحيات النظام والميزات`,
-    });
   } catch (err) {
     console.warn('Failed to save feature flags:', err);
   }
 }
 
-// 5. Immutable Audit Logs System (Cloud-Synchronized across all devices)
+// 6. Append-Only Audit Logs System (Protected by PostgreSQL RLS)
 export function getAuditLogs(): AuditLogEntry[] {
   try {
     const raw = localStorage.getItem(AUDIT_LOGS_KEY);
@@ -425,19 +444,18 @@ export function logAuditEvent(
     const logs = getAuditLogs();
     const newEntry: AuditLogEntry = {
       ...entry,
-      id: `log_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+      id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       timestamp: new Date().toISOString(),
     };
     logs.unshift(newEntry);
-    // Keep last 150 log entries
     const capped = logs.slice(0, 150);
     localStorage.setItem(AUDIT_LOGS_KEY, JSON.stringify(capped));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('hostels_audit_logs_updated', { detail: capped }));
     }
-    if (pushToCloud) {
+    if (pushToCloud && isCallerAuthenticated()) {
       import('./firestoreService')
-        .then(({ saveAuditLogsToCloud }) => saveAuditLogsToCloud(capped))
+        .then(({ appendAuditLogToCloud }) => appendAuditLogToCloud(newEntry))
         .catch(() => {});
     }
   } catch (err) {

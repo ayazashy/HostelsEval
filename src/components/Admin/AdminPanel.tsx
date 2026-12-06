@@ -32,6 +32,7 @@ import {
   getAllCachedEvaluations,
   fetchSiteMaintenanceConfig,
   saveSiteMaintenanceConfigToCloud,
+  fetchAuditLogsFromCloud,
   CloudConnectionTestResult,
   SyncBatchResult,
 } from '../../services/firestoreService';
@@ -138,27 +139,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleTriggerHandshake = async () => {
     const vault = getAdminVaultSession();
-    const secretKey = vault?.secretStringKey || '';
     const targetTable = 'system_config';
 
-    if (!secretKey) {
+    if (!vault) {
       setHandshakeStatus({
         tested: true,
         success: false,
         collection: targetTable,
-        secretKeyMasked: '••••••••',
-        error: 'لم يتم فك تشفير الخزينة بعد',
+        secretKeyMasked: 'غير مصرح',
+        error: 'يجب تسجيل الدخول كمشرف للتحقق من الجلسة',
         timestamp: new Date().toISOString(),
       });
       return;
     }
 
-    const res = await performHiddenVaultHandshake(secretKey, targetTable);
+    const res = await performHiddenVaultHandshake('', targetTable);
     setHandshakeStatus({
       tested: true,
       success: res.success,
       collection: targetTable,
-      secretKeyMasked: secretKey.substring(0, Math.min(8, secretKey.length)) + '••••••••',
+      secretKeyMasked: 'JWT Auth (Verified)',
       error: res.error,
       timestamp: res.timestamp,
     });
@@ -471,6 +471,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           onClick={() => {
             setActiveTab('logs');
             setLogs(getAuditLogs());
+            fetchAuditLogsFromCloud()
+              .then(() => setLogs(getAuditLogs()))
+              .catch(() => {});
           }}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
             activeTab === 'logs'
@@ -1198,7 +1201,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             )}
           </div>
 
-          {/* Card 2: Secret Vault & Supabase RLS Write Gate */}
+          {/* Card 2: Server-Side JWT Auth & Role-Scoped RBAC */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col gap-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-3">
@@ -1206,9 +1209,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">الخزينة المشفرة وبوابة الكتابة (RLS Write Gate)</h3>
+                  <h3 className="text-sm font-bold text-slate-900">التحقق السحابي الصارم (Edge Auth + JWT RBAC)</h3>
                   <p className="text-xs text-slate-500">
-                    المفتاح السري محفوظ بصيغة SHA-256 داخل private.app_secrets ولا يُمرر إلا عبر ترويسة x-hostels-secret
+                    جميع الأكواد محمية بالكامل في الخادم (private.auth_credentials) وتُمنح الصلاحيات عبر JWT موقّع
                   </p>
                 </div>
               </div>
@@ -1218,27 +1221,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 className="px-3.5 py-2 bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                <span>اختبار مصادقة المشرف الآن</span>
+                <span>اختبار مصادقة الخادم الآن</span>
               </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
-                <span className="text-slate-500 font-bold text-[11px]">دالة التحقق على الخادم (RPC / RLS):</span>
+                <span className="text-slate-500 font-bold text-[11px]">دالة تحديد الصلاحية في Postgres:</span>
                 <span className="font-mono font-bold text-violet-900 text-sm">
-                  private.has_valid_write_secret()
+                  private.current_app_role()
                 </span>
-                <span className="text-[10px] text-slate-500">SECURITY DEFINER + مطابقة SHA-256</span>
+                <span className="text-[10px] text-slate-500">تعتمد حصراً على app_metadata في JWT الموقّع</span>
               </div>
 
               <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
-                <span className="text-slate-500 font-bold text-[11px]">حالة المفتاح السري بالجلسة:</span>
+                <span className="text-slate-500 font-bold text-[11px]">حالة الجلسة الحالية:</span>
                 <span className="font-mono font-bold text-slate-900 text-sm">
-                  {vaultSession?.secretStringKey
-                    ? `${vaultSession.secretStringKey.substring(0, Math.min(8, vaultSession.secretStringKey.length))}••••••••`
-                    : 'مفعّل تلقائياً'}
+                  {vaultSession ? 'Admin JWT Active' : 'غير موثق'}
                 </span>
-                <span className="text-[10px] text-emerald-600 font-bold">AES-256-GCM + PBKDF2</span>
+                <span className="text-[10px] text-emerald-600 font-bold">Edge Auth Rate-Limited + Zero Client Secrets</span>
               </div>
             </div>
 
@@ -1258,7 +1259,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div>
                   {handshakeStatus.success ? (
                     <p className="font-bold">
-                      تمت مصادقة الكتابة بنجاح في Supabase ({handshakeStatus.collection})
+                      تمت مصادقة جلسة المشرف عبر Edge Function وقاعدة البيانات بنجاح
                     </p>
                   ) : (
                     <p>
@@ -1272,10 +1273,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <p className="font-bold text-xs text-slate-800">
-                  التحقق من بوابة الأمان السحابية (RLS Write Gate)
+                  التحقق من صلاحية الكتابة الموقّعة (Admin RLS Check)
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  اختبار صلاحية الكتابة في جدول public.system_config عبر المفتاح السري المعتمد
+                  التأكد من صلاحية التعديل في public.system_config باستخدام رمز المشرف الموقّع
                 </p>
               </div>
               <button
@@ -1288,7 +1289,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span>
                   {isInitializingSecretDoc
                     ? 'جاري التحقق...'
-                    : 'التحقق من بوابة الأمان (RLS Write Gate)'}
+                    : 'التحقق من بوابة الأمان (Admin RLS)'}
                 </span>
               </button>
             </div>
@@ -1300,17 +1301,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             )}
           </div>
 
-          {/* Card 3: Active Supabase Tables, Indexes & RLS Summary */}
+          {/* Card 3: Active Supabase Tables, Indexes & Role-Scoped RLS Summary */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col gap-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <Lock className="w-4 h-4 text-emerald-600" />
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    الجداول النشطة وسياسات الأمان (PostgreSQL RLS & Realtime)
+                    الجداول النشطة وعزل الصلاحيات (Role-Scoped PostgreSQL RLS)
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    مفعّلة تلقائياً على خادم Supabase دون قيود الحصة اليومية المنخفضة
+                    عزل كامل للبيانات والصور وسجلات العمليات حسب الدور الموثّق في الخادم
                   </p>
                 </div>
               </div>
@@ -1321,11 +1322,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="font-mono font-bold text-slate-900">public.evaluations</span>
                   <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">
-                    RLS + Realtime
+                    Column + Building RBAC
                   </span>
                 </div>
                 <span className="text-[11px] text-slate-600">
-                  بيانات تقييم المرافق وبلاغات الصيانة وسجل المحادثات
+                  تُحجب أسماء الفاحصين والملاحظات والمحادثات عن الزوار، ويُقيد كل رائد بمبناه فقط
                 </span>
               </div>
 
@@ -1333,35 +1334,35 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="font-mono font-bold text-slate-900">public.facility_media</span>
                   <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">
-                    On-Demand + RLS
+                    Authenticated Only
                   </span>
                 </div>
                 <span className="text-[11px] text-slate-600">
-                  الصور الميدانية وملفات ماكسيمو PDF مجزأة حسب المرفق
+                  محجوب تماماً عن الزوار العامين مع فحص MIME الصارم على الخادم
                 </span>
               </div>
 
               <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono font-bold text-slate-900">public.system_config</span>
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">
-                    RLS + Realtime
+                  <span className="font-mono font-bold text-slate-900">public.audit_logs</span>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white font-bold text-[10px]">
+                    Admin Read Only
                   </span>
                 </div>
                 <span className="text-[11px] text-slate-600">
-                  هيكلة المباني وخريطة الحرم الجامعي وإعدادات المشرف العام
+                  سجل رقابي غير قابل للتعديل ومتاح لقراءة المشرف العام فقط
                 </span>
               </div>
 
               <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono font-bold text-slate-900">private.app_secrets</span>
+                  <span className="font-mono font-bold text-slate-900">private.auth_credentials</span>
                   <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white font-bold text-[10px]">
                     Locked
                   </span>
                 </div>
                 <span className="text-[11px] text-slate-600">
-                  بصمة SHA-256 للتحقق من طلبات الكتابة (محجوب عن الواجهة العامة)
+                  بصمات التحقق والحماية من التخمين محجوبة كلياً عن واجهات المتصفح
                 </span>
               </div>
             </div>
