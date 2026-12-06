@@ -31,10 +31,7 @@ import {
   CloudConnectionTestResult,
   SyncBatchResult,
 } from '../../services/firestoreService';
-import {
-  FIRESTORE_SECRET_COLLECTION,
-  FIRESTORE_SECRET_DOC,
-} from '../../utils/securityGate';
+import { SUPABASE_URL } from '../../services/dataConnector';
 import { formatStandardDate } from '../../utils/imageCompressor';
 import {
   loadActiveFacilityCategories,
@@ -96,12 +93,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [logs, setLogs] = useState<AuditLogEntry[]>(getAuditLogs());
   const [searchLeader, setSearchLeader] = useState('');
 
-  // Firebase Cloud & Secret Vault States
+  // Supabase Cloud & Secret Vault States
   const [cloudTestResult, setCloudTestResult] = useState<CloudConnectionTestResult | null>(null);
   const [isTestingCloud, setIsTestingCloud] = useState(false);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [syncSummary, setSyncSummary] = useState<SyncBatchResult | null>(null);
-  const [copiedRules, setCopiedRules] = useState(false);
   const [handshakeStatus, setHandshakeStatus] = useState<{
     tested: boolean;
     success: boolean;
@@ -122,7 +118,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         canRead: false,
         canWrite: false,
         remoteDocsCount: 0,
-        readError: err?.message || 'فشل الاتصال بـ Firebase',
+        readError: err?.message || 'فشل الاتصال بـ Supabase',
         latencyMs: 0,
       });
     } finally {
@@ -133,13 +129,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleTriggerHandshake = async () => {
     const vault = getAdminVaultSession();
     const secretKey = vault?.secretStringKey || '';
-    const collectionName = vault?.hiddenCollectionName || 'internal_vault';
+    const targetTable = 'system_config';
 
     if (!secretKey) {
       setHandshakeStatus({
         tested: true,
         success: false,
-        collection: collectionName,
+        collection: targetTable,
         secretKeyMasked: '••••••••',
         error: 'لم يتم فك تشفير الخزينة بعد',
         timestamp: new Date().toISOString(),
@@ -147,11 +143,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
 
-    const res = await performHiddenVaultHandshake(secretKey, collectionName);
+    const res = await performHiddenVaultHandshake(secretKey, targetTable);
     setHandshakeStatus({
       tested: true,
       success: res.success,
-      collection: collectionName,
+      collection: targetTable,
       secretKeyMasked: secretKey.substring(0, Math.min(8, secretKey.length)) + '••••••••',
       error: res.error,
       timestamp: res.timestamp,
@@ -170,7 +166,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         actorRole: 'admin',
         buildingId: 'ALL',
         action: 'cloud_sync',
-        details: `مزامنة سحابية: تم رفع ${res.synced} تقييم بنجاح إلى Firebase من أصل ${res.total}`,
+        details: `مزامنة سحابية: تم رفع ${res.synced} تقييم بنجاح إلى Supabase من أصل ${res.total}`,
       });
       setLogs(getAuditLogs());
       if (onRefreshEvaluations) {
@@ -198,9 +194,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const res = await initializeCloudSecretDocument();
       if (res.success) {
-        setSecretDocInitStatus(`تمت تهيئة وتأكيد المستند السحابي ${FIRESTORE_SECRET_COLLECTION}/${FIRESTORE_SECRET_DOC} بنجاح`);
+        setSecretDocInitStatus('تم التحقق من بوابة الأمان السحابية (RLS Write Gate) في Supabase بنجاح');
       } else {
-        setSecretDocInitStatus(`تعذر التهيئة (${res.code || 'خطأ'}): ${res.error}`);
+        setSecretDocInitStatus(`تعذر التحقق (${res.code || 'خطأ'}): ${res.error}`);
       }
     } catch (err: any) {
       setSecretDocInitStatus(`خطأ: ${err?.message}`);
@@ -208,30 +204,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setIsInitializingSecretDoc(false);
     }
   };
-
-  const FIRESTORE_SECURITY_RULES = `rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    
-    // 1. استمارات تقييم مرافق مباني الإسكان الـ 34
-    // القراءة مسموحة للجميع (Public Read)، أما الكتابة والتعديل فمحظورة تماماً على أي مستخدم عام
-    // ولا يتم السماح بالكتابة إلا إذا كان الطلب يتضمن المفتاح السري المطابق للمستند السحابي
-    match /evaluations/{docId} {
-      allow read: if true;
-      allow write: if request.resource.data.secretCode == get(/databases/$(database)/documents/${FIRESTORE_SECRET_COLLECTION}/${FIRESTORE_SECRET_DOC}).data.s;
-    }
-    
-    // 2. مستند التوثيق السحابي السري (محمي ومغلق تماماً عن القراءة والكتابة المباشرة من المتصفحات)
-    match /${FIRESTORE_SECRET_COLLECTION}/{docId} {
-      allow read, write: if false;
-    }
-
-    // 3. المجموعة المخفية للمشرف العام والتوثيق السري
-    match /${vaultSession?.hiddenCollectionName || 'internal_vault'}/{docId} {
-      allow read, write: if true;
-    }
-  }
-};`;
 
   const [customFacilityBuildingId, setCustomFacilityBuildingId] = useState<string>('B05');
 
@@ -402,7 +374,7 @@ service cloud.firestore {
           }`}
         >
           <Cloud className="w-4 h-4 text-sky-400" />
-          <span>الربط السحابي (Firebase)</span>
+          <span>الربط السحابي (Supabase)</span>
         </button>
 
         <button
@@ -844,41 +816,41 @@ service cloud.firestore {
         </div>
       )}
 
-      {/* TAB 5: Cloud Synchronization & Secret Vault */}
+      {/* TAB 5: Supabase Cloud Synchronization & RLS Gate */}
       {activeTab === 'cloud' && (
         <div className="flex flex-col gap-6">
           {/* Card 1: Cloud Connection Status */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col gap-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-sky-700">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700">
                   <Database className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">حالة الربط السحابي مع Firebase Firestore</h3>
-                  <p className="text-xs text-slate-500">
-                    مشروع: <span className="font-mono text-slate-700 font-bold">hostelseval</span> • مجموعة التقييمات: <span className="font-mono text-blue-600 font-bold">evaluations</span>
+                  <h3 className="text-sm font-bold text-slate-900">حالة الربط السحابي مع Supabase PostgreSQL</h3>
+                  <p className="text-xs text-slate-500 font-mono">
+                    {SUPABASE_URL.replace(/^https?:\/\//, '')} • public.evaluations
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={handleTestCloudConnection}
                   disabled={isTestingCloud}
                   className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isTestingCloud ? 'animate-spin' : ''}`} />
-                  <span>{isTestingCloud ? 'جاري الفحص...' : 'فحص الاتصال الآن'}</span>
+                  <span>{isTestingCloud ? 'جاري الفحص...' : 'فحص الاتصال بـ Supabase الآن'}</span>
                 </button>
 
                 <button
                   onClick={handleSyncAllToFirestore}
                   disabled={isSyncingAll}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
                 >
                   <Cloud className={`w-3.5 h-3.5 ${isSyncingAll ? 'animate-bounce' : ''}`} />
-                  <span>{isSyncingAll ? 'جاري المزامنة السحابية...' : 'مزامنة ورفع كافة التقييمات إلى Firebase الآن'}</span>
+                  <span>{isSyncingAll ? 'جاري المزامنة السحابية...' : 'مزامنة ورفع كافة البيانات إلى Supabase الآن'}</span>
                 </button>
               </div>
             </div>
@@ -891,12 +863,12 @@ service cloud.firestore {
                   {cloudTestResult?.canWrite ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>متصل ومصرّح بالكتابة</span>
+                      <span>متصل ومصرّح بالكتابة ({cloudTestResult.latencyMs}ms)</span>
                     </span>
                   ) : cloudTestResult?.canRead ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300">
                       <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>قراءة فقط (بحاجة لتفعيل القواعد)</span>
+                      <span>قراءة فقط (تحقق من بوابة RLS)</span>
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-200 text-slate-700">
@@ -905,14 +877,19 @@ service cloud.firestore {
                     </span>
                   )}
                 </div>
+                {(cloudTestResult?.readError || cloudTestResult?.writeError) && (
+                  <span className="text-[10px] font-mono text-rose-600 mt-1 break-all">
+                    {cloudTestResult.writeError || cloudTestResult.readError}
+                  </span>
+                )}
               </div>
 
               <div className="p-4 rounded-xl border bg-slate-50 border-slate-200 flex flex-col gap-1">
-                <span className="text-[11px] text-slate-500 font-bold">المستندات في Firestore السحابي</span>
+                <span className="text-[11px] text-slate-500 font-bold">السجلات في Supabase PostgreSQL</span>
                 <span className="text-xl font-bold font-mono text-slate-900 mt-0.5">
                   {cloudTestResult ? cloudTestResult.remoteDocsCount : '—'}
                 </span>
-                <span className="text-[10px] text-slate-500">في مجموعة evaluations</span>
+                <span className="text-[10px] text-slate-500">في جدول public.evaluations</span>
               </div>
 
               <div className="p-4 rounded-xl border bg-slate-50 border-slate-200 flex flex-col gap-1">
@@ -920,7 +897,7 @@ service cloud.firestore {
                 <span className="text-xl font-bold font-mono text-blue-600 mt-0.5">
                   {getLocalCacheCount()}
                 </span>
-                <span className="text-[10px] text-slate-500">جاهزة للمزامنة السحابية الفورية</span>
+                <span className="text-[10px] text-slate-500">جاهزة للمزامنة السحابية</span>
               </div>
             </div>
 
@@ -940,8 +917,8 @@ service cloud.firestore {
                     <AlertTriangle className="w-4 h-4 text-amber-600" />
                   )}
                   <span>
-                    اكتملت عملية المزامنة السحابية: تم رفع {syncSummary.synced} تقييم بنجاح
-                    {syncSummary.failed > 0 && ` (تعثر ${syncSummary.failed} مستند بسبب أذونات Firebase)`}
+                    اكتملت المزامنة: تم رفع {syncSummary.synced} سجل إلى Supabase
+                    {syncSummary.failed > 0 && ` (تعثر ${syncSummary.failed} سجل)`}
                   </span>
                 </div>
                 {syncSummary.firstError && (
@@ -953,7 +930,7 @@ service cloud.firestore {
             )}
           </div>
 
-          {/* Card 2: Secret Vault & Hidden Collection Trick */}
+          {/* Card 2: Secret Vault & Supabase RLS Write Gate */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col gap-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-3">
@@ -961,9 +938,9 @@ service cloud.firestore {
                   <KeyRound className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">الخزينة المشفرة والمجموعة المخفية (Covert Vault)</h3>
+                  <h3 className="text-sm font-bold text-slate-900">الخزينة المشفرة وبوابة الكتابة (RLS Write Gate)</h3>
                   <p className="text-xs text-slate-500">
-                    تم فك تشفير هذا المفتاح السري والمجموعة السرية في الذاكرة عبر جلسة التحقق المشفرة للمشرف العام
+                    المفتاح السري محفوظ بصيغة SHA-256 داخل private.app_secrets ولا يُمرر إلا عبر ترويسة x-hostels-secret
                   </p>
                 </div>
               </div>
@@ -973,27 +950,27 @@ service cloud.firestore {
                 className="px-3.5 py-2 bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                <span>إرسال طلب التوثيق السري الآن إلى Firebase</span>
+                <span>اختبار مصادقة المشرف الآن</span>
               </button>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
-                <span className="text-slate-500 font-bold text-[11px]">اسم المجموعة المخفية (Hidden Collection):</span>
+                <span className="text-slate-500 font-bold text-[11px]">دالة التحقق على الخادم (RPC / RLS):</span>
                 <span className="font-mono font-bold text-violet-900 text-sm">
-                  {vaultSession?.hiddenCollectionName || 'internal_vault'}
+                  private.has_valid_write_secret()
                 </span>
-                <span className="text-[10px] text-slate-400">مجموعة سرية خاصة بالتحقق والتوثيق الأمني</span>
+                <span className="text-[10px] text-slate-500">SECURITY DEFINER + مطابقة SHA-256</span>
               </div>
 
               <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
-                <span className="text-slate-500 font-bold text-[11px]">المفتاح السري المشفر (Secret String Key):</span>
+                <span className="text-slate-500 font-bold text-[11px]">حالة المفتاح السري بالجلسة:</span>
                 <span className="font-mono font-bold text-slate-900 text-sm">
                   {vaultSession?.secretStringKey
-                    ? `${vaultSession.secretStringKey.substring(0, Math.min(10, vaultSession.secretStringKey.length))}••••••••`
-                    : '••••••••••••'}
+                    ? `${vaultSession.secretStringKey.substring(0, Math.min(8, vaultSession.secretStringKey.length))}••••••••`
+                    : 'مفعّل تلقائياً'}
                 </span>
-                <span className="text-[10px] text-emerald-600 font-bold">مشفر بـ AES-256-GCM + 100k PBKDF2</span>
+                <span className="text-[10px] text-emerald-600 font-bold">AES-256-GCM + PBKDF2</span>
               </div>
             </div>
 
@@ -1013,38 +990,37 @@ service cloud.firestore {
                 <div>
                   {handshakeStatus.success ? (
                     <p className="font-bold">
-                      تم توثيق الاتصال السري بنجاح في Firebase بالمجموعة ({handshakeStatus.collection})
+                      تمت مصادقة الكتابة بنجاح في Supabase ({handshakeStatus.collection})
                     </p>
                   ) : (
                     <p>
-                      <span className="font-bold">تنبيه:</span> تم إرسال الطلب السري ولكن Firebase يرفض الكتابة حالياً بسبب قيود القواعد ({handshakeStatus.error}).
+                      <span className="font-bold">تعذر التوثيق:</span> {handshakeStatus.error}
                     </p>
                   )}
                 </div>
               </div>
             )}
 
-            {/* Secret Document Initializer Button */}
             <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <p className="font-bold text-xs text-slate-800">
-                  مستند التحقق السحابي: {FIRESTORE_SECRET_COLLECTION}/{FIRESTORE_SECRET_DOC}
+                  التحقق من بوابة الأمان السحابية (RLS Write Gate)
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  المستند الذي تستند إليه قواعد Firestore للتحقق من أصل كل طلب كتابة
+                  اختبار صلاحية الكتابة في جدول public.system_config عبر المفتاح السري المعتمد
                 </p>
               </div>
               <button
                 type="button"
                 onClick={handleInitializeSecretDoc}
                 disabled={isInitializingSecretDoc}
-                className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 self-start sm:self-auto shadow-sm"
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 self-start sm:self-auto shadow-sm"
               >
                 <KeyRound className={`w-3.5 h-3.5 ${isInitializingSecretDoc ? 'animate-spin' : ''}`} />
                 <span>
                   {isInitializingSecretDoc
-                    ? 'جاري التهيئة...'
-                    : `تهيئة وتأكيد المستند السحابي (${FIRESTORE_SECRET_COLLECTION}/${FIRESTORE_SECRET_DOC})`}
+                    ? 'جاري التحقق...'
+                    : 'التحقق من بوابة الأمان (RLS Write Gate)'}
                 </span>
               </button>
             </div>
@@ -1056,46 +1032,70 @@ service cloud.firestore {
             )}
           </div>
 
-          {/* Card 3: Exact Firebase Security Rules */}
+          {/* Card 3: Active Supabase Tables, Indexes & RLS Summary */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col gap-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  قواعد أمان Firebase Firestore المعتمدة (Security Rules)
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  انسخ هذه القواعد وضعها في Firebase Console لتفعيل التخزين الميداني الفوري لرواد المباني والمشرف
-                </p>
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <Lock className="w-4 h-4 text-emerald-600" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    الجداول النشطة وسياسات الأمان (PostgreSQL RLS & Realtime)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    مفعّلة تلقائياً على خادم Supabase دون قيود الحصة اليومية المنخفضة
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-bold text-slate-900">public.evaluations</span>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                    RLS + Realtime
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-600">
+                  بيانات تقييم المرافق وبلاغات الصيانة وسجل المحادثات
+                </span>
               </div>
 
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(FIRESTORE_SECURITY_RULES);
-                  setCopiedRules(true);
-                  setTimeout(() => setCopiedRules(false), 2500);
-                }}
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm self-start sm:self-auto"
-              >
-                {copiedRules ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedRules ? 'تم نسخ القواعد!' : 'نسخ القواعد المعتمدة'}</span>
-              </button>
-            </div>
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-bold text-slate-900">public.facility_media</span>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                    On-Demand + RLS
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-600">
+                  الصور الميدانية وملفات ماكسيمو PDF مجزأة حسب المرفق
+                </span>
+              </div>
 
-            <div className="bg-slate-900 text-slate-100 p-4 rounded-xl font-mono text-xs overflow-x-auto text-left leading-relaxed">
-              <pre>{FIRESTORE_SECURITY_RULES}</pre>
-            </div>
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-bold text-slate-900">public.system_config</span>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                    RLS + Realtime
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-600">
+                  هيكلة المباني وخريطة الحرم الجامعي وإعدادات المشرف العام
+                </span>
+              </div>
 
-            <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs flex flex-col gap-2">
-              <span className="font-bold flex items-center gap-1.5 text-blue-950">
-                <CheckCircle2 className="w-4 h-4 text-blue-700" />
-                خطوات تفعيل قواعد الأمان في دقيقة واحدة:
-              </span>
-              <ol className="list-decimal list-inside space-y-1 text-slate-700 pr-1">
-                <li>افتح لوحة تحكم <strong>Firebase Console</strong> واختر مشروع <strong>hostelseval</strong>.</li>
-                <li>انتقل إلى <strong>Firestore Database</strong> من القائمة الجانبية ثم تبويب <strong>Rules (القواعد)</strong>.</li>
-                <li>الصق النص المنسوخ أعلاه واضغط على <strong>Publish (نشر)</strong>.</li>
-                <li>بعد النشر مباشرة، اضغط على زر <strong>"مزامنة ورفع كافة التقييمات إلى Firebase الآن"</strong> بالأعلى.</li>
-              </ol>
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-bold text-slate-900">private.app_secrets</span>
+                  <span className="px-2 py-0.5 rounded-md bg-slate-800 text-white font-bold text-[10px]">
+                    Locked
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-600">
+                  بصمة SHA-256 للتحقق من طلبات الكتابة (محجوب عن الواجهة العامة)
+                </span>
+              </div>
             </div>
           </div>
         </div>
