@@ -63,7 +63,7 @@ export function evaluationHasLeak(item: FixtureEvaluation): boolean {
   return Array.isArray(item.defects) && item.defects.some(isLeakDefectId);
 }
 
-// Calculate Wing Health Score based on its recorded evaluations (returns null if uninspected)
+// Calculate Wing Health Score objectively across ALL defect categories (returns null if uninspected)
 export function calculateWingHealth(evaluations: FixtureEvaluation[]): number | null {
   if (!evaluations || evaluations.length === 0) return null;
 
@@ -76,10 +76,9 @@ export function calculateWingHealth(evaluations: FixtureEvaluation[]): number | 
       totalDeduction += 12;
     }
 
-    // Extra penalty for active water leaks and bad odors (supports V1 & V3 tags)
-    if (evaluationHasLeak(item)) totalDeduction += 10;
-    if (item.defects?.some((d) => d === 'bad_odor' || d === 'cln_bad_odor')) {
-      totalDeduction += 8;
+    // Objective multi-defect complexity weight (completely neutral across all trades/defects)
+    if (item.status !== 'operational' && Array.isArray(item.defects) && item.defects.length > 1) {
+      totalDeduction += Math.min(3, item.defects.length - 1) * 4;
     }
   });
 

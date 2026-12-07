@@ -197,3 +197,44 @@ test('hideInspectorNames strips personal names across detail rows and leader KPI
   assert.equal(report.detailItems[0].inspectorName, undefined);
   assert.equal(report.leaderRows[0].leaderName, 'B05');
 });
+
+test('Report engine and health scoring treat all trades symmetrically with zero bias toward any single defect', () => {
+  const b1 = makeBuilding(1);
+  const b2 = makeBuilding(2);
+  const electricalEv = makeEval(1, 1, {
+    categoryCode: 'COR',
+    fixtureTypeCode: 'ELV',
+    defects: ['hvac_elv_stopped'],
+    status: 'broken',
+    notes: 'توقف المصعد',
+  });
+  const leakEv = makeEval(2, 1, {
+    categoryCode: 'BTH',
+    fixtureTypeCode: 'SHW',
+    defects: ['plm_shower_leak'],
+    status: 'broken',
+    notes: 'خلل بالدش',
+  });
+
+  const config = createDefaultReportConfig();
+  config.periodPreset = 'all';
+  const report = buildComprehensiveReport({
+    buildings: [b1, b2],
+    evaluations: [electricalEv, leakEv],
+    config,
+  });
+
+  // Equal health score for equal broken status regardless of defect category
+  assert.equal(report.buildingRows[0].healthScore, report.buildingRows[1].healthScore);
+
+  // Neutral HTML/CSV outputs contain NO dedicated leak column or hardcoded single-defect spotlight
+  const reportNoLeak = buildComprehensiveReport({
+    buildings: [b1],
+    evaluations: [electricalEv],
+    config,
+  });
+  const html = buildStandaloneHtmlReport(reportNoLeak, config, {});
+  const csv = buildReportCsv(reportNoLeak);
+  assert.equal(html.includes('تسريب'), false);
+  assert.equal(csv.includes('تسريب'), false);
+});

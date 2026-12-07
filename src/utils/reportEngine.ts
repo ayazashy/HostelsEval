@@ -25,7 +25,7 @@ import {
   getActiveZonesForFloor,
   resolveFacilityTemplatesForLocation,
 } from './facilityResolver.ts';
-import { calculateWingHealth, evaluationHasLeak } from './healthScore.ts';
+import { calculateWingHealth } from './healthScore.ts';
 import { sanitizeCsvCell, sanitizeSafeMediaDataUrl } from './urlSanitizer.ts';
 
 export type ReportPeriodPreset =
@@ -101,7 +101,6 @@ export interface PeriodKpiSummary {
   needsMaintenanceCount: number;
   brokenCount: number;
   activeIssuesCount: number;
-  activeLeaksCount: number;
   overallHealthScore: number | null;
   totalRequiredCampusFacilities: number;
   totalScannedFacilities: number;
@@ -134,7 +133,6 @@ export interface BuildingReportRow {
   activeIssues: number;
   brokenCount: number;
   needsMaintenanceCount: number;
-  leaksCount: number;
   periodInspections: number;
   periodClosed: number;
   pendingApproval: number;
@@ -208,7 +206,6 @@ export interface ReportDetailItem {
   fixtureIndex: number;
   status: FixtureStatus;
   statusLabelAr: string;
-  hasLeak: boolean;
   defectIds: string[];
   defectLabelsAr: string[];
   department: ServiceDepartment;
@@ -777,7 +774,6 @@ export function buildComprehensiveReport(input: {
       fixtureIndex: Number(ev.fixtureIndex) || 1,
       status: ev.status,
       statusLabelAr: getStatusLabelAr(ev.status),
-      hasLeak: ev.status !== 'operational' && evaluationHasLeak(ev),
       defectIds,
       defectLabelsAr: defectIds.map(resolveDefectArabicLabel),
       department: dept,
@@ -814,10 +810,10 @@ export function buildComprehensiveReport(input: {
     if (config.sortBy === 'newest') {
       return (b.updatedAt || '').localeCompare(a.updatedAt || '');
     }
-    // default 'severity'
+    // default 'severity' (completely unbiased across all defect types & departments)
     return (
       statusWeight(a.status) - statusWeight(b.status) ||
-      Number(b.hasLeak) - Number(a.hasLeak) ||
+      b.defectIds.length - a.defectIds.length ||
       b.ageDays - a.ageDays ||
       a.buildingId.localeCompare(b.buildingId)
     );
@@ -848,7 +844,6 @@ export function buildComprehensiveReport(input: {
   let operationalCount = 0;
   let needsMaintenanceCount = 0;
   let brokenCount = 0;
-  let activeLeaksCount = 0;
   let pendingLeaderApprovalCount = 0;
 
   for (const item of detailItems) {
@@ -856,7 +851,6 @@ export function buildComprehensiveReport(input: {
     else if (item.status === 'needs_maintenance') needsMaintenanceCount += 1;
     else if (item.status === 'broken') brokenCount += 1;
 
-    if (item.hasLeak) activeLeaksCount += 1;
     if (item.ticketStatus === 'pending_evaluation') pendingLeaderApprovalCount += 1;
   }
 
@@ -896,7 +890,6 @@ export function buildComprehensiveReport(input: {
 
     let brokenB = 0;
     let warnB = 0;
-    let leaksB = 0;
     let pendingB = 0;
     let overdueB = 0;
     let docDefectTotal = 0;
@@ -907,7 +900,6 @@ export function buildComprehensiveReport(input: {
     for (const d of matchedBDetails) {
       if (d.status === 'broken') brokenB += 1;
       if (d.status === 'needs_maintenance') warnB += 1;
-      if (d.hasLeak) leaksB += 1;
       if (d.ticketStatus === 'pending_evaluation') pendingB += 1;
       if (isEvaluationOpenBacklog(d.evaluation) && d.ageDays >= config.slaOverdueDays) {
         overdueB += 1;
@@ -941,7 +933,6 @@ export function buildComprehensiveReport(input: {
       activeIssues: brokenB + warnB,
       brokenCount: brokenB,
       needsMaintenanceCount: warnB,
-      leaksCount: leaksB,
       periodInspections: bActivity.inspections,
       periodClosed: bActivity.maintenanceClosed + bActivity.leaderVerified,
       pendingApproval: pendingB,
@@ -1200,9 +1191,13 @@ export function buildComprehensiveReport(input: {
       `توجيه فرق الصيانة الفورية إلى المباني الأكثر حرجاً: ${topNames}.`
     );
   }
-  if (activeLeaksCount > 0) {
+  if (topDefects.length > 0) {
+    const topThree = topDefects
+      .slice(0, 3)
+      .map((d) => `«${d.labelAr}» (${d.count} مرة)`)
+      .join('، ');
     recommendations.push(
-      `رصد ${activeLeaksCount} حالة تسريب مياه نشطة تتطلب معالجة عاجلة في شبكة السباكة لمنع الهدر وتلف الأسطح.`
+      `أكثر الأعطال تكراراً خلال الفترة: ${topThree}، ويُوصى بتوفير قطع الغيار والمعالجة الوقائية لها.`
     );
   }
   if (departmentBreakdown.length > 0) {
@@ -1263,7 +1258,6 @@ export function buildComprehensiveReport(input: {
       needsMaintenanceCount,
       brokenCount,
       activeIssuesCount: brokenCount + needsMaintenanceCount,
-      activeLeaksCount,
       overallHealthScore,
       totalRequiredCampusFacilities,
       totalScannedFacilities,
@@ -1314,7 +1308,6 @@ export function buildReportCsv(report: ComprehensiveReportData): string {
     'الدور',
     'نوع المرفق',
     'الحالة',
-    'تسريب مياه',
     'الأعطال المرصودة',
     'القسم المختص',
     'حالة التذكرة',
@@ -1340,7 +1333,6 @@ export function buildReportCsv(report: ComprehensiveReportData): string {
         row.floor,
         row.fixtureNameAr,
         row.statusLabelAr,
-        row.hasLeak ? 'نعم' : 'لا',
         row.defectLabelsAr.join(' | '),
         row.departmentNameAr,
         row.ticketStatusLabelAr,
@@ -1484,8 +1476,8 @@ export function buildStandaloneHtmlReport(
         <div class="kpi"><div class="lbl">نسبة السلامة</div><div class="val">${
           k.overallHealthScore !== null ? `${k.overallHealthScore}%` : 'غير متوفر'
         }</div></div>
-        <div class="kpi"><div class="lbl">معطل / يحتاج صيانة</div><div class="val">${k.brokenCount} / ${k.needsMaintenanceCount}</div></div>
-        <div class="kpi"><div class="lbl">تسريبات المياه النشطة</div><div class="val">${k.activeLeaksCount}</div></div>
+        <div class="kpi"><div class="lbl">معطل / خارج الخدمة</div><div class="val">${k.brokenCount}</div></div>
+        <div class="kpi"><div class="lbl">يحتاج صيانة / نظافة</div><div class="val">${k.needsMaintenanceCount}</div></div>
         <div class="kpi"><div class="lbl">فحوصات الفترة</div><div class="val">${k.periodInspectionsCount}</div></div>
         <div class="kpi"><div class="lbl">مسجل في ماكسمو</div><div class="val">${k.periodMaximoRegisteredCount}</div></div>
         <div class="kpi"><div class="lbl">مغلق من الصيانة</div><div class="val">${k.periodMaintenanceClosedCount}</div></div>
@@ -1499,7 +1491,7 @@ export function buildStandaloneHtmlReport(
       <h2>أداء جميع المباني المشمولة (${report.buildingRows.length} مبنى)</h2>
       <table>
         <thead><tr>
-          <th>المبنى</th><th>نسبة المسح</th><th>السلامة</th><th>معطل</th><th>يحتاج صيانة</th><th>تسريب</th><th>فحوصات الفترة</th><th>منجز</th><th>بانتظار الرائد</th><th>متأخر</th>
+          <th>المبنى</th><th>نسبة المسح</th><th>السلامة</th><th>إجمالي الأعطال</th><th>معطل</th><th>يحتاج صيانة</th><th>فحوصات الفترة</th><th>منجز</th><th>بانتظار الرائد</th><th>متأخر</th>
         </tr></thead>
         <tbody>
           ${report.buildingRows
@@ -1508,9 +1500,9 @@ export function buildStandaloneHtmlReport(
                 <td>${escapeHtml(b.nameAr)} (${escapeHtml(b.buildingId)})</td>
                 <td>${b.scanPct}% (${b.scannedFacilities}/${b.requiredFacilities})</td>
                 <td>${b.healthScore !== null ? `${b.healthScore}%` : '-'}</td>
+                <td>${b.activeIssues}</td>
                 <td>${b.brokenCount}</td>
                 <td>${b.needsMaintenanceCount}</td>
-                <td>${b.leaksCount}</td>
                 <td>${b.periodInspections}</td>
                 <td>${b.periodClosed}</td>
                 <td>${b.pendingApproval}</td>

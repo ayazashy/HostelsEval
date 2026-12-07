@@ -994,10 +994,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
                     <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50">
                       <span className="text-[11px] text-amber-800 block font-bold">
-                        تسريبات المياه النشطة
+                        يحتاج صيانة / نظافة
                       </span>
                       <span className="text-2xl font-black text-amber-700 font-mono">
-                        {report.kpis.activeLeaksCount}
+                        {report.kpis.needsMaintenanceCount}
                       </span>
                     </div>
 
@@ -1071,9 +1071,9 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                           <th className="p-2.5">المبنى</th>
                           <th className="p-2.5">إنجاز المسح</th>
                           <th className="p-2.5">السلامة</th>
+                          <th className="p-2.5">إجمالي الأعطال</th>
                           <th className="p-2.5">معطل</th>
                           <th className="p-2.5">يحتاج صيانة</th>
-                          <th className="p-2.5">تسريب</th>
                           <th className="p-2.5">فحوصات الفترة</th>
                           <th className="p-2.5">المنجز</th>
                           <th className="p-2.5">بانتظار الرائد</th>
@@ -1105,14 +1105,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                             >
                               {b.healthScore !== null ? `%${b.healthScore}` : 'غير مفحوص'}
                             </td>
+                            <td className="p-2.5 font-mono font-bold text-slate-900">
+                              {b.activeIssues}
+                            </td>
                             <td className="p-2.5 font-mono font-bold text-rose-600">
                               {b.brokenCount}
                             </td>
                             <td className="p-2.5 font-mono font-bold text-amber-600">
                               {b.needsMaintenanceCount}
-                            </td>
-                            <td className="p-2.5 font-mono font-bold text-blue-700">
-                              {b.leaksCount}
                             </td>
                             <td className="p-2.5 font-mono">{b.periodInspections}</td>
                             <td className="p-2.5 font-mono text-emerald-700 font-bold">
