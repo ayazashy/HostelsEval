@@ -340,8 +340,11 @@ test('Institutional A4 report has Cover Page, TOC, page breaks per section, SVG 
   // Explicit page breaks between major sections
   assert.ok(html.includes('class="report-section page-break"'));
   assert.ok(html.includes('page-break-before: always'));
-  // Vector SVG charts included
+  // Vector SVG charts included, with ZERO SVG <text> nodes so RTL labels never overflow page margins
   assert.ok(html.includes('<svg '));
+  assert.equal(html.includes('<text '), false);
+  assert.ok(html.includes('class="dept-chart-table"'));
+  assert.ok(html.includes('table-layout: fixed'));
   // Formal Approval / Signoff table included
   assert.ok(html.includes('class="signoff-grid"'));
   // ZERO informal/developer jargon inside the official document

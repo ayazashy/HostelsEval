@@ -158,7 +158,7 @@ function getHealthColorClass(score: number | null): string {
   return 'text-critical';
 }
 
-function renderStatusDistributionSvg(
+function renderStatusDistributionChart(
   operational: number,
   needsMaint: number,
   broken: number
@@ -169,19 +169,17 @@ function renderStatusDistributionSvg(
   const nmPct = Math.round((needsMaint / total) * 100);
   const brPct = Math.max(0, 100 - opPct - nmPct);
 
-  const w = 640;
-  const h = 24;
-  const opW = Math.round((operational / total) * w);
-  const nmW = Math.round((needsMaint / total) * w);
-  const brW = Math.max(0, w - opW - nmW);
+  const opW = (operational / total) * 100;
+  const nmW = (needsMaint / total) * 100;
+  const brW = Math.max(0, 100 - opW - nmW);
 
   return `
   <div class="chart-card">
     <div class="chart-title">توزيع حالة المرافق المشمولة بالتقرير</div>
-    <svg viewBox="0 0 ${w} ${h}" width="100%" height="24" role="img" aria-label="توزيع حالة المرافق" style="display:block;border-radius:6px;overflow:hidden;">
-      ${opW > 0 ? `<rect x="0" y="0" width="${opW}" height="${h}" fill="#15803d" />` : ''}
-      ${nmW > 0 ? `<rect x="${opW}" y="0" width="${nmW}" height="${h}" fill="#d97706" />` : ''}
-      ${brW > 0 ? `<rect x="${opW + nmW}" y="0" width="${brW}" height="${h}" fill="#dc2626" />` : ''}
+    <svg viewBox="0 0 100 10" preserveAspectRatio="none" width="100%" height="20" role="img" aria-label="توزيع حالة المرافق" style="display:block;border-radius:6px;overflow:hidden;">
+      ${opW > 0 ? `<rect x="0" y="0" width="${opW.toFixed(2)}" height="10" fill="#15803d" />` : ''}
+      ${nmW > 0 ? `<rect x="${opW.toFixed(2)}" y="0" width="${nmW.toFixed(2)}" height="10" fill="#d97706" />` : ''}
+      ${brW > 0 ? `<rect x="${(opW + nmW).toFixed(2)}" y="0" width="${brW.toFixed(2)}" height="10" fill="#dc2626" />` : ''}
     </svg>
     <div class="chart-legend">
       <div class="legend-item"><span class="dot" style="background:#15803d"></span><span>سليم: <strong>${operational}</strong> (${opPct}%)</span></div>
@@ -191,38 +189,47 @@ function renderStatusDistributionSvg(
   </div>`;
 }
 
-function renderDepartmentBarChartSvg(report: ComprehensiveReportData): string {
+function renderDepartmentBarChart(report: ComprehensiveReportData): string {
   const rows = report.departmentBreakdown;
   if (rows.length === 0) return '';
 
   const maxVal = Math.max(1, ...rows.map((r) => r.totalCount));
-  const rowH = 30;
-  const svgH = rows.length * rowH + 8;
 
   return `
   <div class="chart-card">
     <div class="chart-title">التوزيع النسبي للأعطال حسب القسم المختص</div>
-    <svg viewBox="0 0 680 ${svgH}" width="100%" height="${svgH}" role="img" aria-label="توزيع الأعطال حسب القسم" style="display:block;">
-      ${rows
-        .map((d, idx) => {
-          const y = idx * rowH + 6;
-          const barMaxW = 360;
-          const totalW = Math.max(6, Math.round((d.totalCount / maxVal) * barMaxW));
-          const brokenW = Math.round((d.brokenCount / maxVal) * barMaxW);
-          return `
-            <text x="672" y="${y + 15}" text-anchor="end" font-size="11" font-weight="700" fill="#0f172a">${escapeHtml(d.nameAr)}</text>
-            <rect x="${470 - barMaxW}" y="${y + 4}" width="${barMaxW}" height="14" rx="4" fill="#e2e8f0" />
-            <rect x="${470 - totalW}" y="${y + 4}" width="${totalW}" height="14" rx="4" fill="#d97706" />
-            ${
-              brokenW > 0
-                ? `<rect x="${470 - brokenW}" y="${y + 4}" width="${brokenW}" height="14" rx="4" fill="#dc2626" />`
-                : ''
-            }
-            <text x="102" y="${y + 15}" text-anchor="end" font-size="11" font-weight="700" fill="#334155" font-family="monospace">${d.totalCount} (${d.sharePct}%)</text>
-          `;
-        })
-        .join('')}
-    </svg>
+    <table class="dept-chart-table" role="presentation">
+      <tbody>
+        ${rows
+          .map((d) => {
+            const totalPct = Math.max(2, Math.round((d.totalCount / maxVal) * 100));
+            const brokenPct = Math.round((d.brokenCount / maxVal) * 100);
+            const warnPct = Math.max(0, totalPct - brokenPct);
+            return `<tr>
+              <td class="dept-chart-label">${escapeHtml(d.nameAr)}</td>
+              <td class="dept-chart-bar-cell">
+                <div class="dept-bar-track">
+                  <svg viewBox="0 0 100 10" preserveAspectRatio="none" width="100%" height="14" style="display:block;">
+                    <rect x="0" y="0" width="100" height="10" fill="#e2e8f0" />
+                    ${
+                      brokenPct > 0
+                        ? `<rect x="${100 - brokenPct}" y="0" width="${brokenPct}" height="10" fill="#dc2626" />`
+                        : ''
+                    }
+                    ${
+                      warnPct > 0
+                        ? `<rect x="${100 - brokenPct - warnPct}" y="0" width="${warnPct}" height="10" fill="#d97706" />`
+                        : ''
+                    }
+                  </svg>
+                </div>
+              </td>
+              <td class="dept-chart-val mono">${d.totalCount} (${d.sharePct}%)</td>
+            </tr>`;
+          })
+          .join('')}
+      </tbody>
+    </table>
     <div class="chart-legend">
       <div class="legend-item"><span class="dot" style="background:#dc2626"></span><span>معطل / خارج الخدمة</span></div>
       <div class="legend-item"><span class="dot" style="background:#d97706"></span><span>يحتاج صيانة أو نظافة</span></div>
@@ -611,12 +618,52 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
   .legend-item { display: inline-flex; align-items: center; gap: 6px; }
   .dot { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 
+  .dept-chart-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  .dept-chart-table td {
+    padding: 5px 4px;
+    vertical-align: middle;
+    border: none;
+  }
+  .dept-chart-label {
+    width: 30%;
+    font-size: 11px;
+    font-weight: 700;
+    color: #0f172a;
+    text-align: right;
+    word-break: break-word;
+  }
+  .dept-chart-bar-cell {
+    width: 54%;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  .dept-bar-track {
+    width: 100%;
+    height: 14px;
+    border-radius: 4px;
+    overflow: hidden;
+    background: #e2e8f0;
+  }
+  .dept-chart-val {
+    width: 16%;
+    font-size: 11px;
+    font-weight: 700;
+    color: #334155;
+    text-align: left;
+    white-space: nowrap;
+  }
+
   /* Tables */
   table.data-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 11px;
+    font-size: 10.5px;
     margin-bottom: 16px;
+    table-layout: auto;
   }
   table.data-table thead { display: table-header-group; }
   table.data-table tr { break-inside: avoid; page-break-inside: avoid; }
@@ -624,16 +671,19 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
     background: #0f294a;
     color: #ffffff;
     font-weight: 700;
-    padding: 8px 8px;
+    padding: 7px 6px;
     border: 1px solid #0f294a;
     text-align: right;
-    white-space: nowrap;
+    white-space: normal;
+    line-height: 1.3;
   }
   table.data-table td {
-    padding: 7px 8px;
+    padding: 6px 6px;
     border: 1px solid #cbd5e1;
     vertical-align: top;
     color: #1e293b;
+    overflow-wrap: break-word;
+    word-break: break-word;
   }
   table.data-table tbody tr:nth-child(even) { background: #f8fafc; }
   .mono { font-family: 'JetBrains Mono', monospace; direction: ltr; unicode-bidi: embed; }
@@ -990,7 +1040,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
         </div>
       </div>
 
-      ${renderStatusDistributionSvg(k.operationalCount, k.needsMaintenanceCount, k.brokenCount)}
+      ${renderStatusDistributionChart(k.operationalCount, k.needsMaintenanceCount, k.brokenCount)}
 
       <div class="chart-card">
         <div class="chart-title">تصنيف جاهزية المباني المشمولة (${report.buildingRows.length} مبنى)</div>
@@ -1089,7 +1139,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
         'توزيع البلاغات والأعطال حسب الأقسام الفنية وأنواع المرافق والأعطال الأكثر تكراراً'
       )}
 
-      ${renderDepartmentBarChartSvg(report)}
+      ${renderDepartmentBarChart(report)}
 
       <div class="sub-block-title">توزيع الأعطال حسب الأقسام الفنية</div>
       ${
