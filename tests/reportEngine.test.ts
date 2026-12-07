@@ -1,0 +1,199 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type {
+  BuildingInfo,
+  FacilityMediaVaultDoc,
+  FixtureEvaluation,
+} from '../src/types/hostel.ts';
+import {
+  buildComprehensiveReport,
+  buildReportCsv,
+  buildStandaloneHtmlReport,
+  createDefaultReportConfig,
+  extractVaultPhotosForReport,
+  resolveDateWindow,
+} from '../src/utils/reportEngine.ts';
+
+function makeBuilding(num: number): BuildingInfo {
+  const id = `B${String(num).padStart(2, '0')}`;
+  return {
+    id,
+    number: num,
+    nameAr: `مبنى ${num}`,
+    floorsCount: 5,
+    wingsCount: 4,
+    stats: {
+      totalEvaluations: 0,
+      criticalIssues: 0,
+      warningIssues: 0,
+      waterLeaks: 0,
+      activeDefectsCount: 0,
+    },
+  };
+}
+
+function makeEval(
+  buildingNum: number,
+  idx: number,
+  overrides: Partial<FixtureEvaluation> = {}
+): FixtureEvaluation {
+  const bId = `B${String(buildingNum).padStart(2, '0')}`;
+  return {
+    id: `${bId}-W1-F1-BTH-SHW-0${idx}`,
+    buildingId: bId,
+    wingId: 1,
+    floor: 1,
+    categoryCode: 'BTH',
+    fixtureTypeCode: 'SHW',
+    fixtureIndex: idx,
+    status: 'broken',
+    defects: ['plm_shower_leak'],
+    rating: 2,
+    hasPhoto: true,
+    mediaCount: 1,
+    inspectorName: '=CMD|"/C calc"',
+    updatedAt: '2026-12-05T10:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('resolveDateWindow computes accurate custom & preset bounds and previous comparison window', () => {
+  const now = new Date('2026-12-07T10:00:00.000Z');
+  const custom = resolveDateWindow('custom', '2026-12-01', '2026-12-05', now);
+  assert.equal(custom.rangeText, '2026/12/01 - 2026/12/05');
+  assert.ok(custom.startMs !== null && custom.endMs !== null);
+  assert.ok(custom.prevStartMs !== null && custom.prevEndMs !== null);
+  assert.ok(custom.prevEndMs < custom.startMs);
+
+  // Reversed custom dates are normalized gracefully
+  const reversed = resolveDateWindow('custom', '2026-12-10', '2026-12-02', now);
+  assert.ok(reversed.startMs! <= reversed.endMs!);
+
+  const allWin = resolveDateWindow('all', undefined, undefined, now);
+  assert.equal(allWin.startMs, null);
+  assert.equal(allWin.endMs, null);
+});
+
+test('buildComprehensiveReport performs ZERO truncation across >12 buildings and >20 critical photo fixtures', () => {
+  const buildings = Array.from({ length: 16 }, (_, i) => makeBuilding(i + 1));
+  const evaluations: FixtureEvaluation[] = [];
+
+  // Create 20 broken evaluations across 16 buildings (would have been truncated at 8 buildings & 12 items before)
+  for (let i = 1; i <= 20; i++) {
+    const bNum = ((i - 1) % 16) + 1;
+    evaluations.push(
+      makeEval(bNum, i, {
+        updatedAt: '2026-12-04T08:00:00.000Z',
+        maintenanceTicket: {
+          status: i % 2 === 0 ? 'verified_closed' : 'open',
+          registeredAt: '2026-12-04T10:00:00.000Z',
+          closedAt: i % 2 === 0 ? '2026-12-04T16:00:00.000Z' : undefined,
+          verifiedAt: i % 2 === 0 ? '2026-12-04T20:00:00.000Z' : undefined,
+          maximoNumber: i % 2 === 0 ? `MX-${100 + i}` : undefined,
+          serviceRating: i % 2 === 0 ? 5 : undefined,
+          hasClosurePhoto: i % 2 === 0,
+        },
+        history: [
+          {
+            id: `h_${i}`,
+            timestamp: '2026-12-04T08:00:00.000Z',
+            action: 'inspection',
+            actorName: 'فاحص',
+            actorRole: 'leader',
+            status: 'broken',
+            defects: ['plm_shower_leak'],
+          },
+        ],
+      })
+    );
+  }
+
+  // Add an out-of-window evaluation from 6 months ago (must NOT appear in 2026-12-01..2026-12-07 window)
+  evaluations.push(
+    makeEval(1, 99, {
+      id: 'B01-W2-F2-BTH-TOI-99',
+      fixtureTypeCode: 'TOI',
+      updatedAt: '2026-05-01T10:00:00.000Z',
+      history: [],
+    })
+  );
+
+  const config = createDefaultReportConfig();
+  config.periodPreset = 'custom';
+  config.customStartDate = '2026-12-01';
+  config.customEndDate = '2026-12-07';
+
+  const report = buildComprehensiveReport({
+    buildings,
+    evaluations,
+    config,
+    nowDate: new Date('2026-12-07T10:00:00.000Z'),
+  });
+
+  // Zero truncation checks
+  assert.equal(report.buildingRows.length, 16);
+  assert.equal(report.detailItems.length, 20);
+  assert.equal(report.photoEvidenceItems.length, 20);
+  assert.equal(report.kpis.periodInspectionsCount, 20);
+  assert.equal(report.kpis.periodMaintenanceClosedCount, 10);
+  assert.equal(report.kpis.periodLeaderVerifiedCount, 10);
+  assert.equal(report.slaSummary.avgTimeToMaximoHours, 2);
+  assert.equal(report.slaSummary.avgTimeToClosureHours, 6);
+  assert.equal(report.slaSummary.avgServiceRating, 5);
+});
+
+test('Report exports protect against CSV formula injection, XSS HTML injection, and SVG data URLs', () => {
+  const b = makeBuilding(14);
+  const ev = makeEval(14, 1, {
+    notes: '<script>alert(1)</script>',
+    inspectorName: '=HYPERLINK("http://evil.test","click")',
+    photoBase64: 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+',
+    maintenanceTicket: {
+      status: 'verified_closed',
+      closurePhotoBase64: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==',
+      hasClosurePhoto: true,
+    },
+  });
+
+  const config = createDefaultReportConfig('B14');
+  config.periodPreset = 'all';
+  const report = buildComprehensiveReport({ buildings: [b], evaluations: [ev], config });
+
+  const csv = buildReportCsv(report);
+  assert.ok(csv.includes('"\'=HYPERLINK(""http://evil.test"",""click"")"'));
+
+  const vault: FacilityMediaVaultDoc = {
+    id: `MEDIA_${ev.id}`,
+    fixtureId: ev.id,
+    buildingId: 'MEDIA_VAULT',
+    photoBase64: ev.photoBase64,
+    closurePhotoBase64: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==',
+    updatedAt: ev.updatedAt,
+  };
+
+  const photos = extractVaultPhotosForReport(
+    report.detailItems[0],
+    vault,
+    'all_before_after'
+  );
+  // Malicious SVG dropped, valid JPEG preserved
+  assert.equal(photos.length, 1);
+  assert.ok(photos[0].url.startsWith('data:image/jpeg;base64,'));
+
+  const html = buildStandaloneHtmlReport(report, config, { [ev.id]: vault });
+  assert.equal(html.includes('<script>'), false);
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  assert.ok(html.includes('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ=='));
+});
+
+test('hideInspectorNames strips personal names across detail rows and leader KPI rows', () => {
+  const b = makeBuilding(5);
+  const ev = makeEval(5, 1, { inspectorName: 'خالد السبيعي' });
+  const config = createDefaultReportConfig('B05');
+  config.periodPreset = 'all';
+  config.hideInspectorNames = true;
+
+  const report = buildComprehensiveReport({ buildings: [b], evaluations: [ev], config });
+  assert.equal(report.detailItems[0].inspectorName, undefined);
+  assert.equal(report.leaderRows[0].leaderName, 'B05');
+});

@@ -9,6 +9,7 @@ import {
   AuditLogEntry,
   BuildingLeaderAuth,
   FixtureEvaluation,
+  PlatformFeedbackTicket,
   SiteMaintenanceConfig,
   SiteUserRole,
 } from '../../types/hostel';
@@ -79,11 +80,17 @@ import {
   Circle,
   Wrench,
   Calendar,
+  MessageSquarePlus,
 } from 'lucide-react';
 import { BuildingStructureEditor } from './BuildingStructureEditor';
 import { CampusMapEditor } from './CampusMapEditor';
 import { DataManagementTab } from './DataManagementTab';
 import { FacilityCustomizationManager } from './FacilityCustomizationManager';
+import { PlatformFeedbackTab } from './PlatformFeedbackTab';
+import {
+  fetchPlatformFeedbackTickets,
+  subscribeToPlatformFeedback,
+} from '../../services/feedbackService';
 
 interface AdminPanelProps {
   featureFlags: AdminFeatureFlags;
@@ -103,8 +110,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onRefreshEvaluations,
 }) => {
   const [activeTab, setActiveTab] = useState<
-    'features' | 'architecture' | 'campus_map' | 'data_management' | 'leaders' | 'facilities' | 'cloud' | 'logs'
+    | 'features'
+    | 'architecture'
+    | 'campus_map'
+    | 'data_management'
+    | 'leaders'
+    | 'facilities'
+    | 'feedback'
+    | 'cloud'
+    | 'logs'
   >('features');
+  const [feedbackTickets, setFeedbackTickets] = useState<PlatformFeedbackTicket[]>([]);
+  const [isLoadingFeedback, setIsLoadingFeedback] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [logs, setLogs] = useState<AuditLogEntry[]>(getAuditLogs());
   const [searchLeader, setSearchLeader] = useState('');
@@ -370,8 +387,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const loadFeedbackTickets = async () => {
+    setIsLoadingFeedback(true);
+    try {
+      const list = await fetchPlatformFeedbackTickets();
+      setFeedbackTickets(list);
+    } finally {
+      setIsLoadingFeedback(false);
+    }
+  };
+
   React.useEffect(() => {
     loadCloudSecurityOverview();
+    loadFeedbackTickets();
+    const unsubFeedback = subscribeToPlatformFeedback(() => {
+      loadFeedbackTickets();
+    });
+    return () => {
+      unsubFeedback();
+    };
   }, []);
 
   const handleImportCredsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -528,6 +562,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         >
           <Users className="w-4 h-4" />
           <span>سجل رواد المباني (34 مبنى)</span>
+        </button>
+
+        <button
+          onClick={() => {
+            setActiveTab('feedback');
+            loadFeedbackTickets();
+          }}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+            activeTab === 'feedback'
+              ? 'bg-slate-900 text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <MessageSquarePlus className="w-4 h-4 text-rose-500" />
+          <span>الدعم والمقترحات ({feedbackTickets.length})</span>
+          {feedbackTickets.filter((t) => t.hasUnreadUserReply || t.status === 'new').length > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-mono">
+              {feedbackTickets.filter((t) => t.hasUnreadUserReply || t.status === 'new').length}
+            </span>
+          )}
         </button>
 
         <button
@@ -1591,6 +1645,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <DataManagementTab
           allEvaluations={allEvaluations}
           onRefreshEvaluations={onRefreshEvaluations}
+        />
+      )}
+
+      {/* Support & Suggestions Hub */}
+      {activeTab === 'feedback' && (
+        <PlatformFeedbackTab
+          tickets={feedbackTickets}
+          isLoading={isLoadingFeedback}
+          onRefresh={loadFeedbackTickets}
+          onTicketUpdated={(updated) =>
+            setFeedbackTickets((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+          }
+          onTicketDeleted={(deletedId) =>
+            setFeedbackTickets((prev) => prev.filter((t) => t.id !== deletedId))
+          }
         />
       )}
     </div>

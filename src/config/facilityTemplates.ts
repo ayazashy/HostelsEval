@@ -3,12 +3,12 @@
 // Built directly from: نطاق بلاغات الصيانة العامة.docx + Hygiene & Pest Control
 // ============================================================================
 
-import {
+import type {
   DefectTag,
   FacilityCategoryConfig,
   FixtureTemplate,
   ServiceDepartment,
-} from '../types/hostel';
+} from '../types/hostel.ts';
 
 // Official KSU Service Evaluation Form (required upon closing maintenance tickets)
 export const KSU_SERVICE_EVALUATION_URL = 'https://forms.ksu.edu.sa/form/mknkcbs';

@@ -3,7 +3,7 @@
 // Calculates real-time 0-100 health metrics and dynamic heatmap color mappings
 // ============================================================================
 
-import { FixtureEvaluation, CampusStats, BuildingInfo, WingSummary } from '../types/hostel';
+import type { FixtureEvaluation, CampusStats, BuildingInfo, WingSummary } from '../types/hostel.ts';
 
 export interface ScoreColorDefinition {
   hex: string;

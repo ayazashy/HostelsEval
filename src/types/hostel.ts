@@ -381,3 +381,49 @@ export interface AuditLogEntry {
   details: string;
 }
 
+// ----------------------------------------------------------------------------
+// In-Platform Technical Support & Suggestions Hub
+// ----------------------------------------------------------------------------
+
+export type FeedbackCategory = 'technical_bug' | 'suggestion' | 'ui_ux' | 'data_config';
+export type FeedbackPriority = 'low' | 'medium' | 'high' | 'urgent';
+export type FeedbackStatus = 'new' | 'in_review' | 'planned' | 'resolved' | 'closed';
+
+export interface FeedbackReplyEntry {
+  id: string;
+  senderRole: 'admin' | 'leader' | 'maintenance' | 'cleaning' | 'viewer';
+  senderName: string;
+  message: string;
+  timestamp: string;
+}
+
+export interface FeedbackPageContext {
+  activeView?: string;
+  buildingId?: string;
+  userAgent?: string;
+  viewport?: string;
+  capturedAt?: string;
+}
+
+export interface PlatformFeedbackTicket {
+  id: string;
+  ticketNumber: string;
+  category: FeedbackCategory;
+  priority: FeedbackPriority;
+  title: string;
+  description: string;
+  pageContext: FeedbackPageContext;
+  screenshotDataUrl?: string;
+  submittedByRole: 'leader' | 'maintenance' | 'cleaning' | 'viewer' | 'admin';
+  submittedByName: string;
+  buildingId?: string;
+  status: FeedbackStatus;
+  adminReply?: string;
+  replies: FeedbackReplyEntry[];
+  hasUnreadAdminReply: boolean;
+  hasUnreadUserReply: boolean;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
+}
+

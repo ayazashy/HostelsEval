@@ -142,6 +142,7 @@ test('Pentest: Legacy x-hostels-secret header, forged unsigned admin JWT, and an
     ['facility_media', 'fixture_id=neq.nonexistent'],
     ['system_config', 'key=neq.nonexistent'],
     ['audit_logs', 'id=neq.nonexistent'],
+    ['platform_feedback', 'id=neq.nonexistent'],
   ];
   for (const [table, filter] of deleteTargets) {
     const delRes = await fetch(`${SUPABASE_URL}/rest/v1/${table}?${filter}`, {
@@ -176,8 +177,8 @@ test('Pentest: Anonymous column isolation blocks PII, media scraping, and audit 
     );
   }
 
-  // facility_media and audit_logs MUST block anon completely
-  for (const tbl of ['facility_media', 'audit_logs']) {
+  // facility_media, audit_logs, and platform_feedback MUST block anon completely
+  for (const tbl of ['facility_media', 'audit_logs', 'platform_feedback']) {
     const res = await fetch(`${SUPABASE_URL}/rest/v1/${tbl}?select=*`, {
       headers: { apikey: SUPABASE_PUBLISHABLE_KEY },
     });

@@ -20,6 +20,7 @@ import {
   FileText,
   BarChart3,
   Eye,
+  MessageSquarePlus,
 } from 'lucide-react';
 
 export type AppViewMode =
@@ -37,8 +38,10 @@ interface NavbarProps {
   maintenanceAuth: MaintenanceAuth | null;
   featureFlags: AdminFeatureFlags;
   pendingEvaluationCount?: number;
+  feedbackUnreadCount?: number;
   onNavigate: (view: AppViewMode) => void;
   onOpenReportModal: () => void;
+  onOpenFeedbackModal?: () => void;
   onOpenLogin?: (mode?: 'leader' | 'maintenance' | 'admin') => void;
   onExitImpersonation: () => void;
   onLockSession: () => void;
@@ -51,8 +54,10 @@ export const Navbar: React.FC<NavbarProps> = ({
   maintenanceAuth,
   featureFlags,
   pendingEvaluationCount = 0,
+  feedbackUnreadCount = 0,
   onNavigate,
   onOpenReportModal,
+  onOpenFeedbackModal,
   onOpenLogin,
   onExitImpersonation,
   onLockSession,
@@ -61,6 +66,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isTechStaff = !!maintenanceAuth && maintenanceAuth.role !== 'viewer' && !isAdmin;
   const isLeaderStaff = !!auth && !isAdmin;
   const isPublicGuest = !isAdmin && !auth && !maintenanceAuth;
+  const canOpenFeedbackHub = !isPublicGuest && !isAdmin && !!onOpenFeedbackModal;
 
   const canViewKPI = isAdmin || isViewerOnly;
   const showLeaderTab = isAdmin || isLeaderStaff || isPublicGuest;
@@ -196,6 +202,22 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>{isLeaderStaff ? 'تقرير مبناك' : 'التقرير الرسمي'}</span>
+              </button>
+            )}
+
+            {canOpenFeedbackHub && (
+              <button
+                onClick={onOpenFeedbackModal}
+                className="px-3 py-1.5 rounded-xl text-slate-600 hover:text-blue-700 hover:bg-blue-50 font-bold transition flex items-center gap-1.5 relative"
+                title="إرسال مشكلة تقنية أو اقتراح للمنصة"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                <span>الدعم والمقترحات</span>
+                {feedbackUnreadCount > 0 && (
+                  <span className="px-1.5 py-0.2 bg-rose-600 text-white text-[10px] rounded-full font-mono">
+                    {feedbackUnreadCount}
+                  </span>
+                )}
               </button>
             )}
 
@@ -362,6 +384,24 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span className="leading-tight text-center">
               {maintenanceAuth?.role === 'cleaning' ? 'النظافة' : 'الصيانة'}
             </span>
+          </button>
+        )}
+
+        {canOpenFeedbackHub && (
+          <button
+            type="button"
+            onClick={onOpenFeedbackModal}
+            className="flex-1 min-w-0 flex flex-col items-center justify-center py-1 px-1 rounded-xl text-[10px] font-bold text-slate-500 hover:text-blue-600"
+          >
+            <span className="relative inline-flex items-center justify-center mb-0.5">
+              <MessageSquarePlus className="w-4 h-4 shrink-0" />
+              {feedbackUnreadCount > 0 && (
+                <span className="absolute -top-1.5 -left-2.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] flex items-center justify-center">
+                  {feedbackUnreadCount}
+                </span>
+              )}
+            </span>
+            <span className="leading-tight text-center">الدعم</span>
           </button>
         )}
 

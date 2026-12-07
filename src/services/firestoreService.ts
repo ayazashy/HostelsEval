@@ -710,6 +710,85 @@ export async function fetchFacilityMediaOnDemand(
   );
 }
 
+/**
+ * Batch-loads media vaults for all requested fixture IDs without truncation.
+ * Reuses LRU cache where already available and fetches remaining IDs in chunks
+ * from `public.facility_media` with live progress callbacks for full photo reports.
+ */
+export async function fetchFacilityMediaBatch(
+  fixtureIds: string[],
+  onProgress?: (loadedCount: number, totalCount: number) => void
+): Promise<Record<string, FacilityMediaVaultDoc>> {
+  const result: Record<string, FacilityMediaVaultDoc> = {};
+  const callerRole = getActiveCallerRole();
+  const uniqueIds = Array.from(new Set(fixtureIds.filter(Boolean)));
+  const totalCount = uniqueIds.length;
+
+  if (totalCount === 0 || callerRole === 'public') {
+    onProgress?.(totalCount, totalCount);
+    return result;
+  }
+
+  const missingIds: string[] = [];
+  let loadedCount = 0;
+
+  for (const id of uniqueIds) {
+    const cached = getMediaVaultFromLru(id);
+    if (
+      cached &&
+      (cached.photoBase64 ||
+        (cached.media && cached.media.length > 0) ||
+        cached.closurePhotoBase64 ||
+        cached.maximoAttachmentBase64 ||
+        cached.lastRejectionPhotoBase64 ||
+        (cached.historyMediaById && Object.keys(cached.historyMediaById).length > 0))
+    ) {
+      result[id] = cached;
+      loadedCount += 1;
+    } else {
+      missingIds.push(id);
+    }
+  }
+
+  onProgress?.(loadedCount, totalCount);
+
+  const CHUNK_SIZE = 15;
+  for (let i = 0; i < missingIds.length; i += CHUNK_SIZE) {
+    const chunk = missingIds.slice(i, i + CHUNK_SIZE);
+    try {
+      const { data, error } = await supabase
+        .from('facility_media')
+        .select('*')
+        .in('fixture_id', chunk);
+
+      if (!error && Array.isArray(data)) {
+        const grouped = new Map<string, FacilityMediaRow[]>();
+        for (const row of data as FacilityMediaRow[]) {
+          if (!grouped.has(row.fixture_id)) {
+            grouped.set(row.fixture_id, []);
+          }
+          grouped.get(row.fixture_id)!.push(row);
+        }
+
+        for (const id of chunk) {
+          const rows = grouped.get(id) || [];
+          const vault = mediaRowsToVault(id, rows);
+          if (vault) {
+            result[id] = vault;
+            putMediaVaultInLru(id, vault);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[Supabase] Batch media chunk fetch error:', err);
+    }
+    loadedCount += chunk.length;
+    onProgress?.(Math.min(loadedCount, totalCount), totalCount);
+  }
+
+  return result;
+}
+
 // ----------------------------------------------------------------------------
 // 1. Save or Update Single Fixture Evaluation (Protected by RLS Secret Header)
 // ----------------------------------------------------------------------------

@@ -22,8 +22,13 @@ import { LeadersKPIDashboard } from './components/Dashboard/LeadersKPIDashboard'
 import { LeaderPortal } from './components/Inspector/LeaderPortal';
 import { MaintenancePortal } from './components/Maintenance/MaintenancePortal';
 import { OfficialReportModal } from './components/Reports/OfficialReportModal';
+import { PlatformFeedbackModal } from './components/Feedback/PlatformFeedbackModal';
 import { AdminGateway } from './components/Admin/AdminGateway';
 import { AdminPanel } from './components/Admin/AdminPanel';
+import {
+  fetchPlatformFeedbackTickets,
+  subscribeToPlatformFeedback,
+} from './services/feedbackService';
 import {
   hydrateVerifiedAuthSession,
 } from './utils/sessionStore';
@@ -103,6 +108,8 @@ export function App() {
   const [buildings, setBuildings] = useState<BuildingInfo[]>(DEFAULT_BUILDINGS);
   const [allEvaluations, setAllEvaluations] = useState<FixtureEvaluation[]>([]);
   const [showReportModal, setShowReportModal] = useState<boolean>(false);
+  const [showFeedbackModal, setShowFeedbackModal] = useState<boolean>(false);
+  const [feedbackUnreadCount, setFeedbackUnreadCount] = useState<number>(0);
   const [showLoginModal, setShowLoginModal] = useState<boolean>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -364,6 +371,33 @@ export function App() {
     return () => unsubscribe();
   }, [canBootApp, effectiveView, isAdmin, maintenanceAuth]);
 
+  // Real-time feedback unread reply badge counter for authenticated staff
+  useEffect(() => {
+    const isStaffUser = !isAdmin && (!!auth || !!maintenanceAuth);
+    if (!canBootApp || !isStaffUser) {
+      setFeedbackUnreadCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    const refreshUnread = () => {
+      fetchPlatformFeedbackTickets()
+        .then((list) => {
+          if (!cancelled) {
+            setFeedbackUnreadCount(list.filter((t) => t.hasUnreadAdminReply).length);
+          }
+        })
+        .catch(() => {});
+    };
+
+    refreshUnread();
+    const unsub = subscribeToPlatformFeedback(refreshUnread);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [canBootApp, isAdmin, auth, maintenanceAuth]);
+
   const updateBuildingsStats = (evals: FixtureEvaluation[]) => {
     setBuildings((prev) =>
       prev.map((b) => {
@@ -469,6 +503,8 @@ export function App() {
     setAuth(null);
     setMaintenanceAuth(null);
     setShowReportModal(false);
+    setShowFeedbackModal(false);
+    setFeedbackUnreadCount(0);
     handleNavigate('campus', true);
   };
 
@@ -565,10 +601,12 @@ export function App() {
         maintenanceAuth={maintenanceAuth}
         featureFlags={featureFlags}
         pendingEvaluationCount={pendingEvalCount}
+        feedbackUnreadCount={feedbackUnreadCount}
         onNavigate={handleNavigate}
         onOpenReportModal={() => {
           if (canOpenOfficialReport) setShowReportModal(true);
         }}
+        onOpenFeedbackModal={() => setShowFeedbackModal(true)}
         onOpenLogin={handleOpenLogin}
         onExitImpersonation={handleExitImpersonation}
         onLockSession={handleLockSession}
@@ -717,6 +755,27 @@ export function App() {
           allEvaluations={allEvaluations}
           scopedBuildingId={!isAdmin && auth ? auth.buildingId : undefined}
           onClose={() => setShowReportModal(false)}
+        />
+      )}
+
+      {showFeedbackModal && !isAdmin && (!!auth || !!maintenanceAuth) && (
+        <PlatformFeedbackModal
+          submittedByRole={
+            auth
+              ? 'leader'
+              : maintenanceAuth?.role === 'cleaning'
+              ? 'cleaning'
+              : maintenanceAuth?.role === 'viewer'
+              ? 'viewer'
+              : 'maintenance'
+          }
+          submittedByName={
+            auth?.leaderName || maintenanceAuth?.technicianName || 'مستخدم المنصة'
+          }
+          buildingId={auth?.buildingId || (effectiveView === 'building_detail' ? selectedBuildingId : undefined)}
+          activeView={effectiveView}
+          onUnreadCountChange={setFeedbackUnreadCount}
+          onClose={() => setShowFeedbackModal(false)}
         />
       )}
 
