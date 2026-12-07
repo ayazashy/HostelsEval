@@ -19,6 +19,10 @@ import { pickNewerEvaluation } from '../src/utils/evaluationSyncEngine.ts';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const CHECKPOINT_PATH = path.join(ROOT_DIR, '.migration-checkpoint.json');
+const MAX_FIRESTORE_READS = Number(process.env.MAX_FIRESTORE_READS || 45000);
+const SAFE_MEDIA_MIME_RE =
+  /^data:(image\/(jpeg|jpg|png|webp|gif)|application\/pdf|video\/(mp4|webm));base64,[A-Za-z0-9+/=]+$/i;
+let firestoreReadsCounter = 0;
 
 const FIREBASE_PROJECT_ID =
   process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || 'hostelseval';
@@ -197,8 +201,12 @@ function makeQuotaError(body) {
 }
 
 async function fetchSingleFirestoreDoc(docId) {
+  if (firestoreReadsCounter + 1 > MAX_FIRESTORE_READS) {
+    throw makeQuotaError(`Safety cap reached (${firestoreReadsCounter}/${MAX_FIRESTORE_READS} reads)`);
+  }
   const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/evaluations/${encodeURIComponent(docId)}`;
   const res = await fetch(url, { method: 'GET' });
+  firestoreReadsCounter += 1;
   if (res.status === 404) return null;
   if (res.status === 429) {
     throw makeQuotaError(await res.text());
@@ -210,10 +218,15 @@ async function fetchSingleFirestoreDoc(docId) {
 }
 
 async function fetchFirestorePage(pageToken = '', pageSize = 300) {
+  const remaining = MAX_FIRESTORE_READS - firestoreReadsCounter;
+  if (remaining <= 0) {
+    throw makeQuotaError(`Safety cap reached (${firestoreReadsCounter}/${MAX_FIRESTORE_READS} reads)`);
+  }
+  const effectiveSize = Math.min(pageSize, remaining);
   const url = new URL(
     `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/evaluations`
   );
-  url.searchParams.set('pageSize', String(pageSize));
+  url.searchParams.set('pageSize', String(effectiveSize));
   if (pageToken) {
     url.searchParams.set('pageToken', pageToken);
   }
@@ -229,6 +242,7 @@ async function fetchFirestorePage(pageToken = '', pageSize = 300) {
 
   const payload = await res.json();
   const batch = Array.isArray(payload.documents) ? payload.documents : [];
+  firestoreReadsCounter += Math.max(1, batch.length);
   return {
     docs: batch.map(decodeFirestoreDoc),
     nextPageToken: payload.nextPageToken || '',
@@ -262,14 +276,24 @@ function stripAndExtractInlineMedia(rawEval) {
           ];
           delete copy.photoUrl;
         }
+        if (Array.isArray(copy.media) && copy.media.length > 0 && copy.id) {
+          const valid = copy.media.filter((m) => m && typeof m.url === 'string' && m.url.startsWith('data:'));
+          if (valid.length > 0) {
+            inlineHistoryMedia[copy.id] = [...(inlineHistoryMedia[copy.id] || []), ...valid];
+          }
+          delete copy.media;
+        }
         return copy;
       })
     : [];
 
   let inlinePhotoBase64;
   let photoUrl = rawEval.photoUrl;
+  if (typeof rawEval.photoBase64 === 'string' && rawEval.photoBase64.startsWith('data:')) {
+    inlinePhotoBase64 = rawEval.photoBase64;
+  }
   if (typeof photoUrl === 'string' && photoUrl.startsWith('data:')) {
-    inlinePhotoBase64 = photoUrl;
+    inlinePhotoBase64 = inlinePhotoBase64 || photoUrl;
     photoUrl = undefined;
   }
 
@@ -282,32 +306,56 @@ function stripAndExtractInlineMedia(rawEval) {
   if (cleanedTicket && typeof cleanedTicket === 'object') {
     cleanedTicket = { ...cleanedTicket };
     if (
+      typeof cleanedTicket.closurePhotoBase64 === 'string' &&
+      cleanedTicket.closurePhotoBase64.startsWith('data:')
+    ) {
+      inlineClosureBase64 = cleanedTicket.closurePhotoBase64;
+      delete cleanedTicket.closurePhotoBase64;
+    }
+    if (
       typeof cleanedTicket.closurePhotoUrl === 'string' &&
       cleanedTicket.closurePhotoUrl.startsWith('data:')
     ) {
-      inlineClosureBase64 = cleanedTicket.closurePhotoUrl;
+      inlineClosureBase64 = inlineClosureBase64 || cleanedTicket.closurePhotoUrl;
       delete cleanedTicket.closurePhotoUrl;
+    }
+    if (
+      typeof cleanedTicket.maximoAttachmentBase64 === 'string' &&
+      cleanedTicket.maximoAttachmentBase64.startsWith('data:')
+    ) {
+      inlineMaximoBase64 = cleanedTicket.maximoAttachmentBase64;
+      inlineMaximoName = cleanedTicket.maximoAttachmentName;
+      inlineMaximoType = cleanedTicket.maximoAttachmentType;
+      delete cleanedTicket.maximoAttachmentBase64;
     }
     if (
       typeof cleanedTicket.maximoAttachmentUrl === 'string' &&
       cleanedTicket.maximoAttachmentUrl.startsWith('data:')
     ) {
-      inlineMaximoBase64 = cleanedTicket.maximoAttachmentUrl;
-      inlineMaximoName = cleanedTicket.maximoAttachmentName;
-      inlineMaximoType = cleanedTicket.maximoAttachmentType;
+      inlineMaximoBase64 = inlineMaximoBase64 || cleanedTicket.maximoAttachmentUrl;
+      inlineMaximoName = inlineMaximoName || cleanedTicket.maximoAttachmentName;
+      inlineMaximoType = inlineMaximoType || cleanedTicket.maximoAttachmentType;
       delete cleanedTicket.maximoAttachmentUrl;
+    }
+    if (
+      typeof cleanedTicket.lastRejectionPhotoBase64 === 'string' &&
+      cleanedTicket.lastRejectionPhotoBase64.startsWith('data:')
+    ) {
+      inlineRejectionBase64 = cleanedTicket.lastRejectionPhotoBase64;
+      delete cleanedTicket.lastRejectionPhotoBase64;
     }
     if (
       typeof cleanedTicket.lastRejectionPhotoUrl === 'string' &&
       cleanedTicket.lastRejectionPhotoUrl.startsWith('data:')
     ) {
-      inlineRejectionBase64 = cleanedTicket.lastRejectionPhotoUrl;
+      inlineRejectionBase64 = inlineRejectionBase64 || cleanedTicket.lastRejectionPhotoUrl;
       delete cleanedTicket.lastRejectionPhotoUrl;
     }
   }
 
   const cleanedEval = {
     ...rawEval,
+    photoBase64: undefined,
     photoUrl,
     media: undefined,
     history: cleanedHistory,
@@ -444,15 +492,80 @@ function extractIndexFixtureIdsFromShard(data) {
   return ids;
 }
 
+function sanitizeEvaluationRowForConstraints(row) {
+  const validStatuses = new Set(['operational', 'needs_maintenance', 'broken']);
+  const bId = String(row.building_id || '').toUpperCase().trim();
+  if (!/^B\d{2}$/.test(bId)) return null;
+  return {
+    ...row,
+    id: String(row.id || '').slice(0, 120),
+    building_id: bId,
+    floor: Math.max(1, Math.min(30, Math.round(Number(row.floor) || 1))),
+    wing_id: Math.max(1, Math.min(100, Math.round(Number(row.wing_id) || 1))),
+    rating: Math.max(1, Math.min(5, Math.round(Number(row.rating) || 5))),
+    status: validStatuses.has(row.status) ? row.status : 'operational',
+    notes: row.notes != null ? String(row.notes).slice(0, 4000) : null,
+    inspector_name: row.inspector_name != null ? String(row.inspector_name).slice(0, 150) : null,
+  };
+}
+
+function sanitizeMediaRowForConstraints(row) {
+  if (!row || typeof row.data_url !== 'string') return null;
+  const cleanUrl = row.data_url.replace(/\s+/g, '');
+  if (cleanUrl.length === 0 || cleanUrl.length > 2097152) {
+    console.warn(`[WARN] Skipping media row ${row.fixture_id}/${row.slot_key}: invalid size (${cleanUrl.length} bytes)`);
+    return null;
+  }
+  if (!SAFE_MEDIA_MIME_RE.test(cleanUrl)) {
+    console.warn(`[WARN] Skipping media row ${row.fixture_id}/${row.slot_key}: disallowed MIME prefix (${cleanUrl.slice(0, 40)})`);
+    return null;
+  }
+  return {
+    ...row,
+    fixture_id: String(row.fixture_id || '').slice(0, 120),
+    slot_key: String(row.slot_key || '').slice(0, 160),
+    data_url: cleanUrl,
+  };
+}
+
+function extractAuditLogRows(docId, data) {
+  if (docId !== 'GLOBAL_SYSTEM_CONFIG') return [];
+  const auditLogs = maybeParseJson(data.auditLogsJson || data.auditLogs);
+  if (!Array.isArray(auditLogs)) return [];
+  const validRoles = new Set(['admin', 'leader', 'maintenance', 'impersonated']);
+  return auditLogs
+    .filter((entry) => entry && typeof entry === 'object' && entry.id)
+    .map((entry) => ({
+      id: String(entry.id).slice(0, 120),
+      timestamp: entry.timestamp || new Date().toISOString(),
+      actor_name: String(entry.actorName || 'النظام').slice(0, 120),
+      actor_role: validRoles.has(entry.actorRole) ? entry.actorRole : 'admin',
+      building_id: String(entry.buildingId || 'ALL').slice(0, 24),
+      action: String(entry.action || 'cloud_sync').slice(0, 64),
+      details: String(entry.details || '').slice(0, 1000),
+    }));
+}
+
 async function upsertInBatches(supabase, table, rows, onConflict, batchSize, label) {
   let uploaded = 0;
   for (let i = 0; i < rows.length; i += batchSize) {
     const chunk = rows.slice(i, i + batchSize);
     const { error } = await supabase.from(table).upsert(chunk, { onConflict });
     if (error) {
-      throw new Error(`Failed upserting ${label} batch ${i}-${i + chunk.length}: ${error.message}`);
+      console.warn(`[WARN] Batch upsert failed on ${label} (${error.message}) — retrying individually...`);
+      for (const single of chunk) {
+        const { error: singleErr } = await supabase.from(table).upsert([single], { onConflict });
+        if (singleErr) {
+          console.error(
+            `[SKIP_ROW] Failed row in ${label} (id=${single.id || single.fixture_id || single.key}): ${singleErr.message}`
+          );
+        } else {
+          uploaded += 1;
+        }
+      }
+    } else {
+      uploaded += chunk.length;
     }
-    uploaded += chunk.length;
   }
   return uploaded;
 }
@@ -461,6 +574,7 @@ async function processDocsAndUpsert(supabase, docs) {
   const evalRows = [];
   const mediaRowMap = new Map();
   const systemConfigRows = [];
+  const auditLogRows = [];
   const evalIds = [];
   const deletedIds = [];
   const mediaDocIds = [];
@@ -475,6 +589,7 @@ async function processDocsAndUpsert(supabase, docs) {
 
     if (docId === 'GLOBAL_CAMPUS_MAP_CONFIG' || docId === 'GLOBAL_SYSTEM_CONFIG') {
       systemConfigRows.push(...extractSystemConfigRows(docId, data, updateTime));
+      auditLogRows.push(...extractAuditLogRows(docId, data));
       continue;
     }
 
@@ -488,7 +603,10 @@ async function processDocsAndUpsert(supabase, docs) {
       const vault = buildVaultFromFirestoreMediaDoc(fixtureId, data, updateTime);
       const rows = vaultToMediaRows(fixtureId, vault, vault.updatedAt);
       for (const r of rows) {
-        mediaRowMap.set(`${r.fixture_id}::${r.slot_key}`, r);
+        const cleanMedia = sanitizeMediaRowForConstraints(r);
+        if (cleanMedia) {
+          mediaRowMap.set(`${cleanMedia.fixture_id}::${cleanMedia.slot_key}`, cleanMedia);
+        }
       }
       continue;
     }
@@ -502,11 +620,14 @@ async function processDocsAndUpsert(supabase, docs) {
     ) {
       const fullEval = { ...data, id: data.id || docId };
       const { cleanedEval, fallbackVault } = stripAndExtractInlineMedia(fullEval);
-      evalRows.push(evaluationToRow(cleanedEval));
-      if (cleanedEval.isDeleted) {
-        deletedIds.push(cleanedEval.id);
-      } else {
-        evalIds.push(cleanedEval.id);
+      const safeRow = sanitizeEvaluationRowForConstraints(evaluationToRow(cleanedEval));
+      if (safeRow) {
+        evalRows.push(safeRow);
+        if (cleanedEval.isDeleted) {
+          deletedIds.push(cleanedEval.id);
+        } else {
+          evalIds.push(cleanedEval.id);
+        }
       }
       if (fallbackVault) {
         mediaFixtureIds.push(fallbackVault.fixtureId);
@@ -516,7 +637,10 @@ async function processDocsAndUpsert(supabase, docs) {
           fallbackVault.updatedAt
         );
         for (const r of rows) {
-          mediaRowMap.set(`${r.fixture_id}::${r.slot_key}`, r);
+          const cleanMedia = sanitizeMediaRowForConstraints(r);
+          if (cleanMedia) {
+            mediaRowMap.set(`${cleanMedia.fixture_id}::${cleanMedia.slot_key}`, cleanMedia);
+          }
         }
       }
     }
@@ -539,6 +663,14 @@ async function processDocsAndUpsert(supabase, docs) {
   }
   if (systemConfigRows.length > 0) {
     await upsertInBatches(supabase, 'system_config', systemConfigRows, 'key', 20, 'system_config');
+  }
+  if (auditLogRows.length > 0) {
+    const { error: alErr } = await supabase
+      .from('audit_logs')
+      .upsert(auditLogRows, { onConflict: 'id', ignoreDuplicates: true });
+    if (alErr) {
+      console.warn(`[WARN] audit_logs sync skipped: ${alErr.message}`);
+    }
   }
 
   return {
@@ -776,7 +908,14 @@ async function importFromJsonBackup(supabase, jsonFilePath) {
   await runVerificationAudit(supabase, null);
 }
 
-async function runStreamingFirestoreMigration(supabase, resetCheckpoint) {
+function appendDocsToMirror(mirrorPath, docs) {
+  if (!mirrorPath || !Array.isArray(docs) || docs.length === 0) return;
+  fs.mkdirSync(path.dirname(mirrorPath), { recursive: true });
+  const lines = docs.map((d) => JSON.stringify(d)).join('\n') + '\n';
+  fs.appendFileSync(mirrorPath, lines, 'utf8');
+}
+
+async function runStreamingFirestoreMigration(supabase, resetCheckpoint, mirrorPath = '') {
   if (resetCheckpoint && fs.existsSync(CHECKPOINT_PATH)) {
     fs.unlinkSync(CHECKPOINT_PATH);
     console.log('[Checkpoint] Cleared previous checkpoint; starting fresh.');
@@ -786,6 +925,10 @@ async function runStreamingFirestoreMigration(supabase, resetCheckpoint) {
   console.log('=== Zero-Data-Loss Streaming Firestore -> Supabase Migration ===');
   console.log(`Source Firebase project : ${FIREBASE_PROJECT_ID}`);
   console.log(`Target Supabase endpoint: ${SUPABASE_URL}`);
+  console.log(`Firestore read safety cap: ${MAX_FIRESTORE_READS} reads`);
+  if (mirrorPath) {
+    console.log(`Local NDJSON raw mirror : ${mirrorPath}`);
+  }
   if (checkpoint.pagesCompleted > 0 || checkpoint.systemConfigSynced) {
     console.log(
       `[Resume] Resuming from checkpoint: ${checkpoint.pagesCompleted} pages, ${checkpoint.evalsSyncedCount} evals, ${checkpoint.mediaRowsSyncedCount} media rows already synced.`
@@ -797,6 +940,7 @@ async function runStreamingFirestoreMigration(supabase, resetCheckpoint) {
     if (!checkpoint.systemConfigSynced) {
       const sysDoc = await fetchSingleFirestoreDoc('GLOBAL_SYSTEM_CONFIG');
       if (sysDoc) {
+        appendDocsToMirror(mirrorPath, [sysDoc]);
         await processDocsAndUpsert(supabase, [sysDoc]);
         console.log('[Firestore -> Supabase] Synced GLOBAL_SYSTEM_CONFIG');
       }
@@ -807,6 +951,7 @@ async function runStreamingFirestoreMigration(supabase, resetCheckpoint) {
     if (!checkpoint.campusMapSynced) {
       const mapDoc = await fetchSingleFirestoreDoc('GLOBAL_CAMPUS_MAP_CONFIG');
       if (mapDoc) {
+        appendDocsToMirror(mirrorPath, [mapDoc]);
         await processDocsAndUpsert(supabase, [mapDoc]);
         console.log('[Firestore -> Supabase] Synced GLOBAL_CAMPUS_MAP_CONFIG');
       }
@@ -824,6 +969,7 @@ async function runStreamingFirestoreMigration(supabase, resetCheckpoint) {
         break;
       }
 
+      appendDocsToMirror(mirrorPath, docs);
       const pageRes = await processDocsAndUpsert(supabase, docs);
       checkpoint.pagesCompleted += 1;
       checkpoint.evalsSyncedCount += pageRes.evalsCount;
@@ -841,11 +987,11 @@ async function runStreamingFirestoreMigration(supabase, resetCheckpoint) {
 
       saveCheckpointAtomically(checkpoint);
       console.log(
-        `[Page ${checkpoint.pagesCompleted}] Synced +${pageRes.evalsCount} evals, +${pageRes.mediaCount} media rows, +${pageRes.configsCount} configs (checkpoint saved)`
+        `[Page ${checkpoint.pagesCompleted}] Docs=${docs.length} | +${pageRes.evalsCount} evals, +${pageRes.mediaCount} media rows, +${pageRes.configsCount} configs | Firestore reads: ${firestoreReadsCounter}/${MAX_FIRESTORE_READS}`
       );
     }
 
-    console.log('\nAll Firestore pages streamed & committed to Supabase.');
+    console.log(`\nAll Firestore pages streamed & committed to Supabase. Total Firestore reads used: ${firestoreReadsCounter}.`);
     await runVerificationAudit(supabase, checkpoint);
   } catch (err) {
     if (err.code === 'FIRESTORE_QUOTA_EXCEEDED') {
@@ -869,6 +1015,8 @@ async function main() {
   const verifyOnly = args.includes('--verify');
   const fromJsonIdx = args.indexOf('--from-json');
   const fromJsonPath = fromJsonIdx !== -1 ? args[fromJsonIdx + 1] : null;
+  const mirrorIdx = args.indexOf('--mirror-path');
+  const mirrorPath = mirrorIdx !== -1 ? args[mirrorIdx + 1] : '';
 
   const { isAuthenticatedAdmin, supabase } = await createAuthenticatedSupabaseClient(!verifyOnly);
 
@@ -883,7 +1031,7 @@ async function main() {
     return;
   }
 
-  await runStreamingFirestoreMigration(supabase, resetCheckpoint);
+  await runStreamingFirestoreMigration(supabase, resetCheckpoint, mirrorPath);
 }
 
 main().catch((err) => {
