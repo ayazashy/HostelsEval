@@ -85,7 +85,7 @@ const SECTION_LABELS: Array<{ key: keyof ReportSectionsConfig; labelAr: string }
   { key: 'fullDetailsTable', labelAr: 'السجل التفصيلي للبلاغات والمرافق' },
   { key: 'photographicEvidence', labelAr: 'ملحق التوثيق الميداني المصور (مرتب حسب المبنى)' },
   { key: 'fieldNotesLog', labelAr: 'سجل الملاحظات والتقارير الميدانية' },
-  { key: 'recommendationsAndSignoff', labelAr: 'التوصيات التنفيذية وجدول الاعتماد الرسمي' },
+  { key: 'recommendationsAndSignoff', labelAr: 'التوصيات التنفيذية وبيانات الرفع والمتابعة' },
 ];
 
 export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
@@ -1027,14 +1027,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       onChange={(e) =>
                         setConfig((prev) => ({ ...prev, preparedBy: e.target.value }))
                       }
-                      placeholder="إدارة الإسكان الطلابي — وحدة المتابعة والجودة"
+                      placeholder="لجنة الابتكار والتطوير التقني"
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold"
                     />
                   </div>
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      توجيهات وملاحظات الإدارة (اختياري):
+                      ملاحظات إضافية من مُعدّ التقرير (اختياري):
                     </label>
                     <textarea
                       rows={2}
@@ -1042,7 +1042,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       onChange={(e) =>
                         setConfig((prev) => ({ ...prev, customAdminNotes: e.target.value }))
                       }
-                      placeholder="تظهر في صفحة التوصيات والاعتماد الرسمي..."
+                      placeholder="تظهر في الصفحة الختامية للتقرير..."
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
                     />
                   </div>

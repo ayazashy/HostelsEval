@@ -106,7 +106,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <img
               src="./housing-logo.png"
-              alt="شعار إدارة الإسكان الطلابي"
+              alt="شعار مبادرة الإسكان الطلابي"
               className="housing-brand-logo-nav shrink-0"
               style={{ height: '30px', width: 'auto', maxWidth: '105px', objectFit: 'contain' }}
             />
@@ -115,7 +115,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 متابعة وصيانة مرافق الإسكان
               </h1>
               <p className="text-[10px] text-slate-500 hidden sm:block leading-snug">
-                جامعة الملك سعود • الإسكان الطلابي
+                تطوير لجنة الابتكار والتطوير التقني • الإسكان الطلابي
               </p>
             </div>
           </div>

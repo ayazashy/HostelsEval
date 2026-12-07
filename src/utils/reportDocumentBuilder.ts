@@ -240,7 +240,7 @@ function renderDepartmentBarChart(report: ComprehensiveReportData): string {
 function renderRunningPageHeader(report: ComprehensiveReportData, config: ReportConfig): string {
   return `
   <div class="running-header">
-    <div class="rh-right">جامعة الملك سعود • عمادة شؤون الطلاب • إدارة الإسكان الطلابي</div>
+    <div class="rh-right">لجنة الابتكار والتطوير التقني • منصة متابعة مرافق الإسكان الطلابي</div>
     <div class="rh-left">${escapeHtml(config.customTitle)} &nbsp;|&nbsp; ${escapeHtml(
       report.referenceCode
     )}</div>
@@ -279,7 +279,7 @@ export function buildInstitutionalReportDocument(
   } = options;
 
   const logoSrc = logoDataUrl || './housing-logo.png';
-  const preparedBy = config.preparedBy?.trim() || 'إدارة الإسكان الطلابي — وحدة المتابعة والجودة';
+  const preparedBy = config.preparedBy?.trim() || 'لجنة الابتكار والتطوير التقني';
   const scopeLabel =
     report.scopedBuildingIds.length === 1
       ? `مبنى ${report.scopedBuildingIds[0]}`
@@ -320,7 +320,7 @@ export function buildInstitutionalReportDocument(
     activeTocItems.push({ key: 'fieldNotesLog', title: 'سجل الملاحظات والتقارير الميدانية' });
   }
   if (sections.recommendationsAndSignoff) {
-    activeTocItems.push({ key: 'recommendationsAndSignoff', title: 'التوصيات التنفيذية والاعتماد الرسمي' });
+    activeTocItems.push({ key: 'recommendationsAndSignoff', title: 'التوصيات التنفيذية والرفع للمتابعة' });
   }
 
   let sectionIndex = 0;
@@ -352,7 +352,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
     size: A4 ${config.printOrientation};
     margin: 14mm 13mm 16mm 13mm;
     @bottom-center {
-      content: "إدارة الإسكان الطلابي — جامعة الملك سعود   |   صفحة " counter(page) " من " counter(pages);
+      content: "إعداد وتطوير: لجنة الابتكار والتطوير التقني   |   صفحة " counter(page) " من " counter(pages);
       font-family: 'Cairo', Tahoma, Arial, sans-serif;
       font-size: 9pt;
       color: #64748b;
@@ -893,20 +893,20 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       <div>
         <div class="cover-top-bar">
           <div class="cover-org">
-            <span class="cover-org-kicker">المملكة العربية السعودية</span>
-            <span class="cover-org-main">جامعة الملك سعود — عمادة شؤون الطلاب</span>
-            <span class="cover-org-sub">إدارة الإسكان الطلابي • منظومة المتابعة والتقييم الميداني</span>
+            <span class="cover-org-kicker">مبادرة طلابية تقنية — الإسكان الطلابي</span>
+            <span class="cover-org-main">لجنة الابتكار والتطوير التقني</span>
+            <span class="cover-org-sub">منصة المتابعة والتقييم الميداني لمرافق الإسكان الطلابي</span>
           </div>
           <div class="cover-logo-box">
-            <img src="${logoSrc}" alt="شعار إدارة الإسكان الطلابي" />
+            <img src="${logoSrc}" alt="شعار منصة متابعة مرافق الإسكان الطلابي" />
           </div>
         </div>
 
         <div class="cover-hero">
-          <span class="cover-doc-type">وثيقة إدارية رسمية</span>
+          <span class="cover-doc-type">تقرير ميداني تقني مرفوع من لجنة الابتكار والتطوير التقني</span>
           <h1 class="cover-title">${escapeHtml(config.customTitle)}</h1>
           <p class="cover-subtitle">
-            تقرير تحليلي معتمد لقياس مستوى جاهزية المرافق وأداء أعمال الصيانة والتشغيل والمتابعة الميدانية
+            تقرير تحليلي مُعدّ ومرفوع من قِبل لجنة الابتكار والتطوير التقني لقياس جاهزية المرافق ومتابعة أعمال الصيانة والتشغيل الميداني
           </p>
         </div>
 
@@ -926,10 +926,10 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
             <td class="meta-val">${escapeHtml(scopeLabel)}</td>
           </tr>
           <tr>
-            <td class="meta-label">جهة الإعداد</td>
+            <td class="meta-label">جهة الإعداد والرفع</td>
             <td class="meta-val">${escapeHtml(preparedBy)}</td>
             <td class="meta-label">تصنيف التقرير</td>
-            <td class="meta-val">تقرير رسمي للاستخدام الإداري</td>
+            <td class="meta-val">تقرير فني وميداني مرفوع للمتابعة</td>
           </tr>
         </table>
 
@@ -953,7 +953,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       </div>
 
       <div class="cover-footer">
-        <span>صادر إلكترونياً عبر منصة متابعة وتأهيل مرافق الإسكان الطلابي</span>
+        <span>إعداد وتطوير: لجنة الابتكار والتطوير التقني — مبادرة طلابية لخدمة الإسكان الطلابي</span>
         <span class="mono">${escapeHtml(report.referenceCode)} • ${escapeHtml(
       formatDocDate(report.generatedAtIso)
     )}</span>
@@ -1585,8 +1585,8 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       ${renderRunningPageHeader(report, config)}
       ${buildSectionHeading(
         nextOrdinal(),
-        'التوصيات التنفيذية والاعتماد الرسمي',
-        'ملخص التوصيات المستخلصة من مؤشرات الفترة وبيانات الاعتماد الإداري'
+        'التوصيات التنفيذية والرفع للمتابعة',
+        'ملخص التوصيات المستخلصة من مؤشرات الفترة وبيانات الرفع للمراجعة والمتابعة'
       )}
 
       <ol class="rec-list">
@@ -1596,7 +1596,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       ${
         config.customAdminNotes.trim()
           ? `<div class="directives-box">
-              <div class="directives-title">توجيهات وملاحظات الإدارة:</div>
+              <div class="directives-title">ملاحظات إضافية من مُعدّ التقرير:</div>
               <div style="white-space:pre-wrap">${escapeHtml(config.customAdminNotes.trim())}</div>
             </div>`
           : ''
@@ -1605,9 +1605,9 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       <table class="signoff-grid">
         <thead>
           <tr>
-            <th>إعداد التقرير</th>
-            <th>المراجعة والتدقيق</th>
-            <th>الاعتماد الرسمي</th>
+            <th>إعداد ورفع التقرير</th>
+            <th>مراجعة وتدقيق البيانات</th>
+            <th>مرفوع للاطلاع واتخاذ اللازم</th>
           </tr>
         </thead>
         <tbody>
@@ -1620,18 +1620,22 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
               )}</span>)</div>
             </td>
             <td>
-              <div class="bold" style="color:#0f172a">مشرف المتابعة الميدانية والصيانة</div>
+              <div class="bold" style="color:#0f172a">ممثلو رواد المباني / الجودة الميدانية</div>
               <div class="sign-line"></div>
               <div>التوقيع والتاريخ</div>
             </td>
             <td>
-              <div class="bold" style="color:#0f172a">مدير إدارة الإسكان الطلابي</div>
+              <div class="bold" style="color:#0f172a">الجهة المختصة بالصيانة والتشغيل</div>
               <div class="sign-line"></div>
-              <div>التوقيع والختم الرسمي</div>
+              <div>الاستلام والملاحظات</div>
             </td>
           </tr>
         </tbody>
       </table>
+
+      <div style="margin-top:16px;padding-top:10px;border-top:1px solid #e2e8f0;text-align:center;font-size:10.5px;color:#64748b;">
+        تم تصميم وتطوير هذه المنصة وإصدار هذا التقرير بجهود طلابية من <strong style="color:#0f294a;">لجنة الابتكار والتطوير التقني</strong>.
+      </div>
     </section>`);
   }
 

@@ -54,7 +54,7 @@ export const BuildingDetail: React.FC<BuildingDetailProps> = ({
   canOpenReport = false,
   canResolveTimeline = false,
   isViewerOnly = false,
-  currentUserName = 'إدارة الإسكان',
+  currentUserName = 'فريق المتابعة الميدانية',
   onOpenLogin,
 }) => {
   const [selectedWing, setSelectedWing] = useState<number | null>(null);

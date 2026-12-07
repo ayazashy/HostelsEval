@@ -15,7 +15,7 @@ import { DEFAULT_BUILDINGS } from './config/buildings';
 import { Navbar, AppViewMode } from './components/Common/Navbar';
 import { NetworkProgressPopup } from './components/Common/NetworkProgressPopup';
 import { MaintenanceGateScreen } from './components/Common/MaintenanceGateScreen';
-import { Wrench } from 'lucide-react';
+import { Wrench, Cpu } from 'lucide-react';
 import { CampusOverview } from './components/Dashboard/CampusOverview';
 import { BuildingDetail } from './components/Dashboard/BuildingDetail';
 import { LeadersKPIDashboard } from './components/Dashboard/LeadersKPIDashboard';
@@ -701,7 +701,7 @@ export function App() {
             isViewerOnly={isViewerRole}
             currentUserName={
               auth?.leaderName ||
-              (isAdmin ? 'المشرف العام' : maintenanceAuth?.technicianName || 'إدارة الإسكان')
+              (isAdmin ? 'المشرف العام' : maintenanceAuth?.technicianName || 'فريق المتابعة الميدانية')
             }
             onOpenLogin={!isViewerRole ? () => handleOpenLogin('leader') : undefined}
           />
@@ -751,6 +751,18 @@ export function App() {
           />
         )}
       </main>
+
+      <footer className="bg-white border-t border-slate-200 px-4 py-3.5 mb-16 md:mb-0 print:hidden">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-500">
+          <div className="flex items-center gap-2 text-slate-700 font-bold">
+            <Cpu className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <span>تطوير وتشغيل: لجنة الابتكار والتطوير التقني</span>
+          </div>
+          <span className="text-slate-500">
+            مبادرة طلابية لخدمة ومتابعة مرافق الإسكان الطلابي
+          </span>
+        </div>
+      </footer>
 
       {showReportModal && canOpenOfficialReport && (
         <OfficialReportModal

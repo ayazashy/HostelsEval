@@ -347,12 +347,22 @@ test('Institutional A4 report has Cover Page, TOC, page breaks per section, SVG 
   assert.ok(html.includes('table-layout: fixed'));
   // Formal Approval / Signoff table included
   assert.ok(html.includes('class="signoff-grid"'));
-  // ZERO informal/developer jargon inside the official document
-  for (const forbidden of ['بدون اختصار', 'بدون اقتطاع', 'غير مقتطع', 'عينة', 'SLA']) {
+  // ZERO informal/developer jargon or wrong institutional claims inside the official document
+  assert.ok(html.includes('لجنة الابتكار والتطوير التقني'));
+  for (const forbidden of [
+    'بدون اختصار',
+    'بدون اقتطاع',
+    'غير مقتطع',
+    'عينة',
+    'SLA',
+    'عمادة شؤون الطلاب',
+    'مدير إدارة الإسكان الطلابي',
+    'إدارة الإسكان الطلابي',
+  ]) {
     assert.equal(
       html.includes(forbidden),
       false,
-      `Found unprofessional/informal text '${forbidden}' inside official report document`
+      `Found unprofessional/unauthorized attribution text '${forbidden}' inside official report document`
     );
   }
   // Word export includes MSO namespaces

@@ -137,6 +137,10 @@ export const MaintenanceGateScreen: React.FC<MaintenanceGateScreenProps> = ({
             <span>دخول المصرح لهم / المشرف</span>
           </button>
         </div>
+
+        <div className="text-center text-[11px] text-slate-400 pt-1">
+          تطوير وتشغيل: <span className="font-bold text-slate-600">لجنة الابتكار والتطوير التقني</span>
+        </div>
       </div>
     </div>
   );

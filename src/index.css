@@ -1058,6 +1058,11 @@ input:focus, textarea:focus, select:focus {
   .lg\:col-span-7 { grid-column: span 7 / span 7; }
 }
 
+.mb-16 { margin-bottom: 4rem; }
+@media (min-width: 768px) {
+  .md\:mb-0 { margin-bottom: 0px; }
+}
+
 
 
 

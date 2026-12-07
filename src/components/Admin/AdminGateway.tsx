@@ -375,6 +375,10 @@ export const AdminGateway: React.FC<AdminGatewayProps> = ({
             </button>
           </form>
         )}
+
+        <div className="mt-5 pt-3 border-t border-slate-100 text-center text-[11px] text-slate-400">
+          تطوير وتشغيل: <span className="font-bold text-slate-600">لجنة الابتكار والتطوير التقني</span>
+        </div>
       </div>
     </div>
   );

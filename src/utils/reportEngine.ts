@@ -384,7 +384,7 @@ export function createDefaultReportConfig(scopedBuildingId?: string): ReportConf
     customTitle: scopedBuildingId
       ? `تقرير الأداء والمتابعة الميدانية لمرافق مبنى ${scopedBuildingId}`
       : 'تقرير الأداء والمتابعة الميدانية لمرافق الإسكان الطلابي',
-    preparedBy: 'إدارة الإسكان الطلابي — وحدة المتابعة والجودة',
+    preparedBy: 'لجنة الابتكار والتطوير التقني',
     periodPreset: 'last_7_days',
     customStartDate: startStr,
     customEndDate: endStr,
