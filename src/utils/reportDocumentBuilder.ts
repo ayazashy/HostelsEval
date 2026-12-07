@@ -296,31 +296,31 @@ export function buildInstitutionalReportDocument(
   // Build dynamic ordered Table of Contents from active sections
   const activeTocItems: Array<{ key: string; title: string }> = [];
   if (sections.executiveKpis) {
-    activeTocItems.push({ key: 'executiveKpis', title: 'الملخص التنفيذي ومؤشرات الأداء العامة' });
+    activeTocItems.push({ key: 'executiveKpis', title: 'الملخص التنفيذي' });
   }
   if (sections.buildingsPerformance) {
-    activeTocItems.push({ key: 'buildingsPerformance', title: 'تقييم جاهزية وأداء المباني السكنية' });
+    activeTocItems.push({ key: 'buildingsPerformance', title: 'أداء المباني السكنية' });
   }
   if (sections.defectsAnalytics) {
-    activeTocItems.push({ key: 'defectsAnalytics', title: 'التحليل الفني للأعطال والتخصصات' });
+    activeTocItems.push({ key: 'defectsAnalytics', title: 'التحليل الفني للأعطال' });
   }
   if (sections.maintenanceSla) {
-    activeTocItems.push({ key: 'maintenanceSla', title: 'كفاءة الصيانة وماكسمو وزمن الاستجابة' });
+    activeTocItems.push({ key: 'maintenanceSla', title: 'مؤشرات الصيانة وماكسمو' });
   }
   if (sections.leadersPerformance) {
-    activeTocItems.push({ key: 'leadersPerformance', title: 'متابعة والتزام رواد المباني السكنية' });
+    activeTocItems.push({ key: 'leadersPerformance', title: 'أداء رواد المباني' });
   }
   if (sections.fullDetailsTable) {
-    activeTocItems.push({ key: 'fullDetailsTable', title: 'السجل التفصيلي للبلاغات والمرافق' });
+    activeTocItems.push({ key: 'fullDetailsTable', title: 'سجل المرافق والبلاغات' });
   }
   if (sections.photographicEvidence && config.photoMode !== 'none') {
-    activeTocItems.push({ key: 'photographicEvidence', title: 'ملحق التوثيق الميداني المصور' });
+    activeTocItems.push({ key: 'photographicEvidence', title: 'التوثيق الميداني المصور' });
   }
   if (sections.fieldNotesLog && report.fieldNotes.length > 0) {
-    activeTocItems.push({ key: 'fieldNotesLog', title: 'سجل الملاحظات والتقارير الميدانية' });
+    activeTocItems.push({ key: 'fieldNotesLog', title: 'الملاحظات والتقارير الميدانية' });
   }
   if (sections.recommendationsAndSignoff) {
-    activeTocItems.push({ key: 'recommendationsAndSignoff', title: 'التوصيات التنفيذية والرفع للمتابعة' });
+    activeTocItems.push({ key: 'recommendationsAndSignoff', title: 'التوصيات' });
   }
 
   let sectionIndex = 0;
@@ -902,40 +902,34 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
         </div>
 
         <div class="cover-hero">
-          <span class="cover-doc-type">تقرير ميداني تقني مرفوع من لجنة الابتكار والتطوير التقني</span>
           <h1 class="cover-title">${escapeHtml(config.customTitle)}</h1>
-          <p class="cover-subtitle">
-            تقرير تحليلي مُعدّ ومرفوع من قِبل لجنة الابتكار والتطوير التقني لقياس جاهزية المرافق ومتابعة أعمال الصيانة والتشغيل الميداني
-          </p>
         </div>
 
         <table class="meta-grid">
           <tr>
-            <td class="meta-label">الرقم المرجعي</td>
+            <td class="meta-label">المرجع</td>
             <td class="meta-val mono">${escapeHtml(report.referenceCode)}</td>
-            <td class="meta-label">تاريخ الإصدار</td>
+            <td class="meta-label">التاريخ</td>
             <td class="meta-val mono">${escapeHtml(formatDocDateTime(report.generatedAtIso))}</td>
           </tr>
           <tr>
-            <td class="meta-label">فترة قياس الأداء</td>
+            <td class="meta-label">الفترة</td>
             <td class="meta-val">${escapeHtml(report.window.labelAr)} (<span class="mono">${escapeHtml(
       report.window.rangeText
     )}</span>)</td>
-            <td class="meta-label">النطاق المشمول</td>
+            <td class="meta-label">النطاق</td>
             <td class="meta-val">${escapeHtml(scopeLabel)}</td>
           </tr>
           <tr>
-            <td class="meta-label">جهة الإعداد والرفع</td>
-            <td class="meta-val">${escapeHtml(preparedBy)}</td>
-            <td class="meta-label">تصنيف التقرير</td>
-            <td class="meta-val">تقرير فني وميداني مرفوع للمتابعة</td>
+            <td class="meta-label">الإعداد</td>
+            <td class="meta-val" colspan="3">${escapeHtml(preparedBy)}</td>
           </tr>
         </table>
 
         ${
           activeTocItems.length > 0
             ? `<div class="toc-box">
-                <div class="toc-title">فهرس محتويات التقرير</div>
+                <div class="toc-title">المحتويات</div>
                 <ul class="toc-list">
                   ${activeTocItems
                     .map(
@@ -952,7 +946,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       </div>
 
       <div class="cover-footer">
-        <span>إعداد وتطوير: لجنة الابتكار والتطوير التقني — منصة متابعة وتقييم مرافق الإسكان الطلابي</span>
+        <span>لجنة الابتكار والتطوير التقني</span>
         <span class="mono">${escapeHtml(report.referenceCode)} • ${escapeHtml(
       formatDocDate(report.generatedAtIso)
     )}</span>
@@ -980,62 +974,59 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       ${renderRunningPageHeader(report, config)}
       ${buildSectionHeading(
         nextOrdinal(),
-        'الملخص التنفيذي ومؤشرات الأداء العامة',
-        `ملخص الأداء للفترة: ${report.window.labelAr} (${report.window.rangeText})`
+        'الملخص التنفيذي',
+        `${report.window.labelAr} (${report.window.rangeText})`
       )}
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label">المرافق المشمولة</div>
+          <div class="kpi-label">المرافق</div>
           <div class="kpi-value">${k.totalMatchedFixtures}</div>
-          <div class="kpi-sub">نطاق ${report.scopedBuildingIds.length} مبنى</div>
         </div>
         <div class="kpi-card kpi-good">
-          <div class="kpi-label">مؤشر السلامة والجاهزية</div>
+          <div class="kpi-label">مؤشر السلامة</div>
           <div class="kpi-value">${k.overallHealthScore !== null ? `${k.overallHealthScore}%` : '—'}</div>
-          <div class="kpi-sub">تغطية المسح: ${k.scanCoveragePct}%</div>
+          <div class="kpi-sub">المسح: ${k.scanCoveragePct}%</div>
         </div>
         <div class="kpi-card kpi-critical">
-          <div class="kpi-label">مرافق معطلة / خارج الخدمة</div>
+          <div class="kpi-label">معطل</div>
           <div class="kpi-value">${k.brokenCount}</div>
-          <div class="kpi-sub">أولوية معالجة فورية</div>
         </div>
         <div class="kpi-card kpi-warning">
-          <div class="kpi-label">مرافق تحتاج صيانة أو نظافة</div>
+          <div class="kpi-label">يحتاج صيانة</div>
           <div class="kpi-value">${k.needsMaintenanceCount}</div>
-          <div class="kpi-sub">بلاغات نشطة قيد المتابعة</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">الفحوصات الميدانية المنفذة</div>
+          <div class="kpi-label">الفحوصات</div>
           <div class="kpi-value">${k.periodInspectionsCount}</div>
           ${
             k.previousDelta
-              ? `<div class="kpi-sub">مقارنة بالفترة السابقة: ${
+              ? `<div class="kpi-sub">${
                   k.previousDelta.inspectionsDelta >= 0 ? '+' : ''
-                }${k.previousDelta.inspectionsDelta}</div>`
-              : '<div class="kpi-sub">خلال الفترة المحددة</div>'
+                }${k.previousDelta.inspectionsDelta} عن السابقة</div>`
+              : ''
           }
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">البلاغات المسجلة في ماكسمو</div>
+          <div class="kpi-label">مسجل بماكسمو</div>
           <div class="kpi-value">${k.periodMaximoRegisteredCount}</div>
-          <div class="kpi-sub">بانتظار اعتماد الرائد: ${k.pendingLeaderApprovalCount}</div>
+          <div class="kpi-sub">بانتظار الرائد: ${k.pendingLeaderApprovalCount}</div>
         </div>
         <div class="kpi-card kpi-good">
-          <div class="kpi-label">البلاغات المغلقة من الصيانة</div>
+          <div class="kpi-label">المغلق</div>
           <div class="kpi-value">${k.periodMaintenanceClosedCount}</div>
           ${
             k.previousDelta
-              ? `<div class="kpi-sub">مقارنة بالفترة السابقة: ${
+              ? `<div class="kpi-sub">${
                   k.previousDelta.closedDelta >= 0 ? '+' : ''
-                }${k.previousDelta.closedDelta}</div>`
+                }${k.previousDelta.closedDelta} عن السابقة</div>`
               : `<div class="kpi-sub">نسبة الإغلاق: ${k.closureRatePct}%</div>`
           }
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">البلاغات المعتمدة ميدانياً</div>
+          <div class="kpi-label">المعتمد</div>
           <div class="kpi-value">${k.periodLeaderVerifiedCount}</div>
-          <div class="kpi-sub">إعادة الفتح: ${k.periodReopenedCount}</div>
+          <div class="kpi-sub">إعادة فتح: ${k.periodReopenedCount}</div>
         </div>
       </div>
 
@@ -1073,14 +1064,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       ${renderRunningPageHeader(report, config)}
       ${buildSectionHeading(
         nextOrdinal(),
-        'تقييم جاهزية وأداء المباني السكنية',
-        `بيان تفصيلي لـ ${formatArabicCount(
-          report.buildingRows.length,
-          'مبنى',
-          'مبنيين',
-          'مبانٍ',
-          'مبنى'
-        )} ضمن النطاق المختار`
+        `أداء المباني السكنية (${report.buildingRows.length})`
       )}
 
       <table class="data-table">
@@ -1132,11 +1116,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
   if (sections.defectsAnalytics) {
     parts.push(`${sectionOpenTag()}
       ${renderRunningPageHeader(report, config)}
-      ${buildSectionHeading(
-        nextOrdinal(),
-        'التحليل الفني للأعطال والتخصصات',
-        'توزيع البلاغات والأعطال حسب الأقسام الفنية وأنواع المرافق والأعطال الأكثر تكراراً'
-      )}
+      ${buildSectionHeading(nextOrdinal(), 'التحليل الفني للأعطال')}
 
       ${renderDepartmentBarChart(report)}
 
@@ -1215,10 +1195,8 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       ${renderRunningPageHeader(report, config)}
       ${buildSectionHeading(
         nextOrdinal(),
-        'كفاءة الصيانة وماكسمو وزمن الاستجابة',
-        `قياس سرعة المعالجة وجودة التنفيذ مع رصد البلاغات المتجاوزة لمدة ${formatArabicDays(
-          s.overdueThresholdDays
-        )}`
+        'مؤشرات الصيانة وماكسمو',
+        `المدة المستهدفة للمعالجة: ${formatArabicDays(s.overdueThresholdDays)}`
       )}
 
       <div class="kpi-grid">
@@ -1318,11 +1296,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
   if (sections.leadersPerformance) {
     parts.push(`${sectionOpenTag()}
       ${renderRunningPageHeader(report, config)}
-      ${buildSectionHeading(
-        nextOrdinal(),
-        'متابعة والتزام رواد المباني السكنية',
-        'نسب المسح الميداني والنشاط خلال الفترة وجودة التوثيق المصور واعتماد الإغلاقات'
-      )}
+      ${buildSectionHeading(nextOrdinal(), `أداء رواد المباني (${report.leaderRows.length})`)}
 
       <table class="data-table">
         <thead>
@@ -1370,14 +1344,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       ${renderRunningPageHeader(report, config)}
       ${buildSectionHeading(
         nextOrdinal(),
-        'السجل التفصيلي للبلاغات والمرافق',
-        `إجمالي السجلات المشمولة: ${formatArabicCount(
-          report.detailItems.length,
-          'سجل',
-          'سجلان',
-          'سجلات',
-          'سجلاً'
-        )}`
+        `سجل المرافق والبلاغات (${report.detailItems.length})`
       )}
 
       ${
@@ -1461,14 +1428,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       ${renderRunningPageHeader(report, config)}
       ${buildSectionHeading(
         nextOrdinal(),
-        'ملحق التوثيق الميداني المصور',
-        `التوثيق المصور للمرافق المشمولة (${formatArabicCount(
-          report.photoEvidenceItems.length,
-          'مرفق',
-          'مرفقان',
-          'مرافق',
-          'مرفقاً'
-        )}) مرتبة حسب المبنى`
+        `التوثيق الميداني المصور (${report.photoEvidenceItems.length})`
       )}
 
       ${
@@ -1556,8 +1516,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       ${renderRunningPageHeader(report, config)}
       ${buildSectionHeading(
         nextOrdinal(),
-        'سجل الملاحظات والتقارير الميدانية',
-        `ملاحظات الفحص وتقارير إغلاق الصيانة ومبررات إعادة الفتح (${report.fieldNotes.length})`
+        `الملاحظات والتقارير الميدانية (${report.fieldNotes.length})`
       )}
 
       ${notes
@@ -1582,11 +1541,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
   if (sections.recommendationsAndSignoff) {
     parts.push(`${sectionOpenTag()}
       ${renderRunningPageHeader(report, config)}
-      ${buildSectionHeading(
-        nextOrdinal(),
-        'التوصيات التنفيذية والرفع للمتابعة',
-        'ملخص التوصيات المستخلصة من مؤشرات الفترة وبيانات الرفع للمراجعة والمتابعة'
-      )}
+      ${buildSectionHeading(nextOrdinal(), 'التوصيات')}
 
       <ol class="rec-list">
         ${report.recommendations.map((rec) => `<li>${escapeHtml(rec)}</li>`).join('')}
@@ -1595,7 +1550,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       ${
         config.customAdminNotes.trim()
           ? `<div class="directives-box">
-              <div class="directives-title">ملاحظات إضافية من مُعدّ التقرير:</div>
+              <div class="directives-title">ملاحظات مُعدّ التقرير:</div>
               <div style="white-space:pre-wrap">${escapeHtml(config.customAdminNotes.trim())}</div>
             </div>`
           : ''
@@ -1604,37 +1559,23 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       <table class="signoff-grid">
         <thead>
           <tr>
-            <th>إعداد ورفع التقرير</th>
-            <th>مراجعة وتدقيق البيانات</th>
-            <th>مرفوع للاطلاع واتخاذ اللازم</th>
+            <th>الإعداد</th>
+            <th>التاريخ</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>
+            <td style="width:50%;height:auto;padding:12px;">
               <div class="bold" style="color:#0f172a">${escapeHtml(preparedBy)}</div>
-              <div class="sign-line"></div>
-              <div>التوقيع والتاريخ (<span class="mono">${escapeHtml(
+            </td>
+            <td style="width:50%;height:auto;padding:12px;">
+              <div class="mono bold" style="color:#0f172a">${escapeHtml(
                 formatDocDate(report.generatedAtIso)
-              )}</span>)</div>
-            </td>
-            <td>
-              <div class="bold" style="color:#0f172a">ممثلو رواد المباني / الجودة الميدانية</div>
-              <div class="sign-line"></div>
-              <div>التوقيع والتاريخ</div>
-            </td>
-            <td>
-              <div class="bold" style="color:#0f172a">الجهة المختصة بالصيانة والتشغيل</div>
-              <div class="sign-line"></div>
-              <div>الاستلام والملاحظات</div>
+              )}</div>
             </td>
           </tr>
         </tbody>
       </table>
-
-      <div style="margin-top:16px;padding-top:10px;border-top:1px solid #e2e8f0;text-align:center;font-size:10.5px;color:#64748b;">
-        تطوير وتشغيل: <strong style="color:#0f294a;">لجنة الابتكار والتطوير التقني</strong> — منصة متابعة وتقييم مرافق الإسكان الطلابي
-      </div>
     </section>`);
   }
 

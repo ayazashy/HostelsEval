@@ -335,7 +335,7 @@ test('Institutional A4 report has Cover Page, TOC, page breaks per section, SVG 
   const html = buildInstitutionalReportDocument(report, config, {});
   // Cover page + Table of Contents
   assert.ok(html.includes('class="cover-page"'));
-  assert.ok(html.includes('فهرس محتويات التقرير'));
+  assert.ok(html.includes('class="toc-box"'));
   assert.ok(html.includes('page-break-after: always'));
   // Explicit page breaks between major sections
   assert.ok(html.includes('class="report-section page-break"'));
@@ -361,6 +361,9 @@ test('Institutional A4 report has Cover Page, TOC, page breaks per section, SVG 
     'إدارة الإسكان الطلابي',
     'مبادرة طلابية',
     'بجهود طلابية',
+    'تقرير ميداني تقني مرفوع',
+    'تقرير تحليلي مُعدّ',
+    'التوقيع والختم الرسمي',
   ]) {
     assert.equal(
       html.includes(forbidden),
