@@ -5,6 +5,7 @@
 // ============================================================================
 
 import type {
+  AdminFeatureFlags,
   BuildingInfo,
   BuildingStructure,
   FacilityCategoryConfig,
@@ -12,7 +13,9 @@ import type {
   FixtureEvaluation,
   FixtureStatus,
   MaintenanceTicketStatus,
+  ReportAllowedRole,
   ServiceDepartment,
+  SiteUserRole,
 } from '../types/hostel.ts';
 import {
   DEFECT_TAGS,
@@ -257,6 +260,29 @@ export interface ComprehensiveReportData {
   recommendations: string[];
 }
 
+export const DEFAULT_REPORT_ALLOWED_ROLES: ReportAllowedRole[] = [
+  'building_leader',
+  'viewer',
+];
+
+/**
+ * Authoritative access check for Official Reports:
+ * - Super Admin ALWAYS has access, even when `enableOfficialReports` is disabled for other roles.
+ * - Non-admin roles require `enableOfficialReports === true` AND inclusion in `officialReportAllowedRoles`.
+ */
+export function canRoleOpenOfficialReports(
+  featureFlags: Pick<AdminFeatureFlags, 'enableOfficialReports' | 'officialReportAllowedRoles'>,
+  role: SiteUserRole
+): boolean {
+  if (role === 'admin') return true;
+  if (!featureFlags.enableOfficialReports) return false;
+  if (role === 'public') return false;
+  const allowed = Array.isArray(featureFlags.officialReportAllowedRoles)
+    ? featureFlags.officialReportAllowedRoles
+    : DEFAULT_REPORT_ALLOWED_ROLES;
+  return allowed.includes(role as ReportAllowedRole);
+}
+
 export const REPORT_PRESETS: Record<
   Exclude<ReportPresetId, 'custom'>,
   {
@@ -267,16 +293,16 @@ export const REPORT_PRESETS: Record<
   }
 > = {
   executive: {
-    nameAr: 'تقرير تنفيذي قيادي',
-    descAr: 'ملخص الأرقام والمؤشرات وأداء المباني والتوصيات للعرض الإداري السريع',
+    nameAr: 'تقرير تنفيذي سريع (موصى به)',
+    descAr: 'ملخص الأرقام والمؤشرات وأداء المباني والأعطال المتكررة والتوصيات — خفيف وسريع',
     photoMode: 'none',
     sections: {
       coverAndHeader: true,
       executiveKpis: true,
       buildingsPerformance: true,
       defectsAnalytics: true,
-      maintenanceSla: true,
-      leadersPerformance: true,
+      maintenanceSla: false,
+      leadersPerformance: false,
       fullDetailsTable: false,
       photographicEvidence: false,
       fieldNotesLog: false,
@@ -302,8 +328,8 @@ export const REPORT_PRESETS: Record<
   },
   maintenance_sla: {
     nameAr: 'تقرير الصيانة وماكسمو (SLA)',
-    descAr: 'تحليل أقسام الصيانة وأرقام ماكسمو ومتوسط زمن الإغلاق والمتأخرات مع الصور كاملة',
-    photoMode: 'all_before_after',
+    descAr: 'تحليل أقسام الصيانة وأرقام ماكسمو ومتوسط زمن الإغلاق والمتأخرات مع التفاصيل',
+    photoMode: 'defects_only',
     sections: {
       coverAndHeader: true,
       executiveKpis: true,
@@ -312,7 +338,7 @@ export const REPORT_PRESETS: Record<
       maintenanceSla: true,
       leadersPerformance: false,
       fullDetailsTable: true,
-      photographicEvidence: true,
+      photographicEvidence: false,
       fieldNotesLog: true,
       recommendationsAndSignoff: true,
     },
@@ -341,35 +367,35 @@ export function createDefaultReportConfig(scopedBuildingId?: string): ReportConf
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
-  const thirtyAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-  const startStr = `${thirtyAgo.getFullYear()}-${String(thirtyAgo.getMonth() + 1).padStart(
+  const sevenAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const startStr = `${sevenAgo.getFullYear()}-${String(sevenAgo.getMonth() + 1).padStart(
     2,
     '0'
-  )}-${String(thirtyAgo.getDate()).padStart(2, '0')}`;
+  )}-${String(sevenAgo.getDate()).padStart(2, '0')}`;
   const endStr = `${yyyy}-${mm}-${dd}`;
 
   return {
-    presetId: 'full_operational',
+    presetId: 'executive',
     customTitle: scopedBuildingId
-      ? `التقرير التفصيلي الشامل لمرافق مبنى ${scopedBuildingId}`
-      : 'التقرير الشامل لأداء ومتابعة صيانة مرافق الإسكان الطلابي',
-    periodPreset: 'last_30_days',
+      ? `التقرير التنفيذي لمرافق مبنى ${scopedBuildingId}`
+      : 'التقرير التنفيذي لأداء ومتابعة صيانة مرافق الإسكان الطلابي',
+    periodPreset: 'last_7_days',
     customStartDate: startStr,
     customEndDate: endStr,
-    comparePreviousPeriod: true,
+    comparePreviousPeriod: false,
     buildingIds: scopedBuildingId ? [scopedBuildingId.toUpperCase()] : [],
     departments: [],
-    statuses: [],
+    statuses: ['broken', 'needs_maintenance'],
     ticketStatuses: [],
     fixtureTypeCodes: [],
     sortBy: 'severity',
     slaOverdueDays: 3,
-    photoMode: 'all_before_after',
+    photoMode: 'none',
     photoColumns: 2,
     printOrientation: 'portrait',
     hideInspectorNames: false,
     customAdminNotes: '',
-    sections: { ...REPORT_PRESETS.full_operational.sections },
+    sections: { ...REPORT_PRESETS.executive.sections },
   };
 }
 

@@ -9,6 +9,7 @@ import {
   buildComprehensiveReport,
   buildReportCsv,
   buildStandaloneHtmlReport,
+  canRoleOpenOfficialReports,
   createDefaultReportConfig,
   extractVaultPhotosForReport,
   resolveDateWindow,
@@ -122,6 +123,10 @@ test('buildComprehensiveReport performs ZERO truncation across >12 buildings and
   config.periodPreset = 'custom';
   config.customStartDate = '2026-12-01';
   config.customEndDate = '2026-12-07';
+  config.statuses = [];
+  config.photoMode = 'all_before_after';
+  config.sections.photographicEvidence = true;
+  config.sections.fullDetailsTable = true;
 
   const report = buildComprehensiveReport({
     buildings,
@@ -157,6 +162,11 @@ test('Report exports protect against CSV formula injection, XSS HTML injection, 
 
   const config = createDefaultReportConfig('B14');
   config.periodPreset = 'all';
+  config.statuses = [];
+  config.photoMode = 'all_before_after';
+  config.sections.photographicEvidence = true;
+  config.sections.fullDetailsTable = true;
+  config.sections.fieldNotesLog = true;
   const report = buildComprehensiveReport({ buildings: [b], evaluations: [ev], config });
 
   const csv = buildReportCsv(report);
@@ -237,4 +247,40 @@ test('Report engine and health scoring treat all trades symmetrically with zero 
   const csv = buildReportCsv(reportNoLeak);
   assert.equal(html.includes('تسريب'), false);
   assert.equal(csv.includes('تسريب'), false);
+});
+
+test('Default report config is lightweight and never enables heavy tables/photos by default', () => {
+  const def = createDefaultReportConfig();
+  assert.equal(def.presetId, 'executive');
+  assert.equal(def.photoMode, 'none');
+  assert.equal(def.sections.fullDetailsTable, false);
+  assert.equal(def.sections.photographicEvidence, false);
+  assert.equal(def.sections.fieldNotesLog, false);
+  assert.deepEqual(def.statuses, ['broken', 'needs_maintenance']);
+});
+
+test('canRoleOpenOfficialReports always permits admin and enforces role whitelist for others', () => {
+  // Even when disabled globally, admin retains full access
+  const disabledFlags = {
+    enableOfficialReports: false,
+    officialReportAllowedRoles: ['building_leader' as const, 'viewer' as const],
+  };
+  assert.equal(canRoleOpenOfficialReports(disabledFlags, 'admin'), true);
+  assert.equal(canRoleOpenOfficialReports(disabledFlags, 'building_leader'), false);
+  assert.equal(canRoleOpenOfficialReports(disabledFlags, 'viewer'), false);
+  assert.equal(canRoleOpenOfficialReports(disabledFlags, 'maintenance'), false);
+  assert.equal(canRoleOpenOfficialReports(disabledFlags, 'cleaning'), false);
+  assert.equal(canRoleOpenOfficialReports(disabledFlags, 'public'), false);
+
+  // When enabled with custom role whitelist (e.g. maintenance + viewer only)
+  const scopedFlags = {
+    enableOfficialReports: true,
+    officialReportAllowedRoles: ['maintenance' as const, 'viewer' as const],
+  };
+  assert.equal(canRoleOpenOfficialReports(scopedFlags, 'admin'), true);
+  assert.equal(canRoleOpenOfficialReports(scopedFlags, 'maintenance'), true);
+  assert.equal(canRoleOpenOfficialReports(scopedFlags, 'viewer'), true);
+  assert.equal(canRoleOpenOfficialReports(scopedFlags, 'building_leader'), false);
+  assert.equal(canRoleOpenOfficialReports(scopedFlags, 'cleaning'), false);
+  assert.equal(canRoleOpenOfficialReports(scopedFlags, 'public'), false);
 });

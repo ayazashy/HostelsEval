@@ -10,9 +10,11 @@ import {
   BuildingLeaderAuth,
   FixtureEvaluation,
   PlatformFeedbackTicket,
+  ReportAllowedRole,
   SiteMaintenanceConfig,
   SiteUserRole,
 } from '../../types/hostel';
+import { DEFAULT_REPORT_ALLOWED_ROLES } from '../../utils/reportEngine';
 import {
   BUILDING_LEADER_ACCOUNTS,
   saveFeatureFlags,
@@ -327,10 +329,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const toggleFeature = (key: keyof AdminFeatureFlags) => {
+  const toggleFeature = (
+    key:
+      | 'enable3DTwin'
+      | 'enableLeaderAudits'
+      | 'enablePhotoCapture'
+      | 'enableOfficialReports'
+      | 'enablePublicView'
+      | 'requireMaintenanceClosurePhoto'
+  ) => {
     const nextFlags = {
       ...featureFlags,
       [key]: !featureFlags[key],
+    };
+    onUpdateFeatureFlags(nextFlags);
+    saveFeatureFlags(nextFlags);
+    setLogs(getAuditLogs());
+  };
+
+  const toggleReportAllowedRole = (role: ReportAllowedRole) => {
+    const current = Array.isArray(featureFlags.officialReportAllowedRoles)
+      ? featureFlags.officialReportAllowedRoles
+      : DEFAULT_REPORT_ALLOWED_ROLES;
+    const exists = current.includes(role);
+    const nextRoles = exists ? current.filter((r) => r !== role) : [...current, role];
+    const nextFlags: AdminFeatureFlags = {
+      ...featureFlags,
+      officialReportAllowedRoles: nextRoles,
     };
     onUpdateFeatureFlags(nextFlags);
     saveFeatureFlags(nextFlags);
@@ -496,8 +521,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         >
           <Power className="w-4 h-4" />
           <span>
-            تفعيل وتعطيل الميزات ({Object.values(featureFlags).filter(Boolean).length}/
-            {Object.keys(featureFlags).length})
+            تفعيل وتعطيل الميزات (
+            {
+              Object.values(featureFlags).filter(
+                (v) => typeof v === 'boolean' && v
+              ).length
+            }
+            /{Object.values(featureFlags).filter((v) => typeof v === 'boolean').length})
           </span>
         </button>
 
@@ -895,36 +925,88 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           </div>
 
-          <div className="bg-white border border-slate-200 p-4 rounded-2xl flex items-center justify-between shadow-sm">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-50 flex items-center justify-center text-rose-700">
-                <FileText className="w-5 h-5" />
+          <div className="md:col-span-2 bg-white border border-slate-200 p-4 sm:p-5 rounded-2xl flex flex-col gap-3.5 shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-50 flex items-center justify-center text-rose-700 shrink-0">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    إتاحة وصلاحيات التقارير الرسمية الشاملة
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    المشرف العام يحتفظ دائماً بصلاحية استخدام التقارير حتى عند تعطيلها عن باقي الفئات
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">تصدير التقارير الرسمية</h3>
-                <p className="text-[11px] text-slate-500">إتاحة استخراج وطباعة تقرير الإسكان للمسؤولين</p>
+              <button
+                type="button"
+                onClick={() => toggleFeature('enableOfficialReports')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition inline-flex items-center gap-1.5 self-start sm:self-auto ${
+                  featureFlags.enableOfficialReports
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
+                    : 'bg-slate-100 text-slate-700 border border-slate-300'
+                }`}
+              >
+                {featureFlags.enableOfficialReports ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>مفعّل للفئات المحددة</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-slate-600" />
+                    <span>مقتصر على المشرف العام فقط</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <span className="text-[11px] font-bold text-slate-700 block">
+                تحديد الفئات المسموح لها باستخدام استوديو التقارير (عند التفعيل):
+              </span>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="flex items-center gap-2 p-2.5 rounded-xl border bg-slate-900 text-white border-slate-900 text-xs font-bold">
+                  <input type="checkbox" checked disabled />
+                  <span>المشرف العام (دائماً)</span>
+                </div>
+                {(
+                  [
+                    { role: 'building_leader', label: 'رواد المباني' },
+                    { role: 'viewer', label: 'متابعو المؤشرات' },
+                    { role: 'maintenance', label: 'فريق الصيانة' },
+                    { role: 'cleaning', label: 'النظافة والآفات' },
+                  ] as Array<{ role: ReportAllowedRole; label: string }>
+                ).map(({ role, label }) => {
+                  const activeRoles = Array.isArray(featureFlags.officialReportAllowedRoles)
+                    ? featureFlags.officialReportAllowedRoles
+                    : DEFAULT_REPORT_ALLOWED_ROLES;
+                  const checked = activeRoles.includes(role);
+                  return (
+                    <label
+                      key={role}
+                      className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs font-bold transition ${
+                        !featureFlags.enableOfficialReports
+                          ? 'opacity-50 bg-slate-50 text-slate-500 border-slate-200 cursor-not-allowed'
+                          : checked
+                          ? 'bg-blue-50 text-blue-900 border-blue-300 cursor-pointer'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 cursor-pointer hover:bg-slate-100'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={!featureFlags.enableOfficialReports}
+                        onChange={() => toggleReportAllowedRole(role)}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
-            <button
-              onClick={() => toggleFeature('enableOfficialReports')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition inline-flex items-center gap-1.5 ${
-                featureFlags.enableOfficialReports
-                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
-                  : 'bg-slate-100 text-slate-500'
-              }`}
-            >
-              {featureFlags.enableOfficialReports ? (
-                <>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>مفعّل</span>
-                </>
-              ) : (
-                <>
-                  <Circle className="w-3.5 h-3.5 text-slate-400" />
-                  <span>معطّل</span>
-                </>
-              )}
-            </button>
           </div>
 
           <div className="bg-white border border-slate-200 p-4 rounded-2xl flex items-center justify-between shadow-sm">

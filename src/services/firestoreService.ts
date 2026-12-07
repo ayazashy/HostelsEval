@@ -717,7 +717,8 @@ export async function fetchFacilityMediaOnDemand(
  */
 export async function fetchFacilityMediaBatch(
   fixtureIds: string[],
-  onProgress?: (loadedCount: number, totalCount: number) => void
+  onProgress?: (loadedCount: number, totalCount: number) => void,
+  cancelSignal?: { cancelled: boolean }
 ): Promise<Record<string, FacilityMediaVaultDoc>> {
   const result: Record<string, FacilityMediaVaultDoc> = {};
   const callerRole = getActiveCallerRole();
@@ -754,6 +755,7 @@ export async function fetchFacilityMediaBatch(
 
   const CHUNK_SIZE = 15;
   for (let i = 0; i < missingIds.length; i += CHUNK_SIZE) {
+    if (cancelSignal?.cancelled) break;
     const chunk = missingIds.slice(i, i + CHUNK_SIZE);
     try {
       const { data, error } = await supabase
@@ -761,6 +763,7 @@ export async function fetchFacilityMediaBatch(
         .select('*')
         .in('fixture_id', chunk);
 
+      if (cancelSignal?.cancelled) break;
       if (!error && Array.isArray(data)) {
         const grouped = new Map<string, FacilityMediaRow[]>();
         for (const row of data as FacilityMediaRow[]) {

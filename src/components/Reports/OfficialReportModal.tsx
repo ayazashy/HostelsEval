@@ -4,7 +4,7 @@
 // تحميل دفعي تلقائي لجميع صور قبل/بعد الإصلاح، والطباعة/PDF و HTML المستقل و CSV.
 // ============================================================================
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BuildingInfo,
   FacilityMediaVaultDoc,
@@ -103,13 +103,19 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const [config, setConfig] = useState<ReportConfig>(() =>
     createDefaultReportConfig(scopedBuildingId)
   );
-  const [studioTab, setStudioTab] = useState<'customize' | 'preview'>('preview');
+  // Start in 'customize' so opening the modal is instant and never renders thousands of rows before selection
+  const [studioTab, setStudioTab] = useState<'customize' | 'preview'>('customize');
   const [mediaMap, setMediaMap] = useState<Record<string, FacilityMediaVaultDoc>>({});
   const [isLoadingMedia, setIsLoadingMedia] = useState(false);
   const [mediaProgress, setMediaProgress] = useState<{ loaded: number; total: number }>({
     loaded: 0,
     total: 0,
   });
+  const [detailsPage, setDetailsPage] = useState(1);
+  const [photosPage, setPhotosPage] = useState(1);
+  const [notesPage, setNotesPage] = useState(1);
+  const [isPrintExpanding, setIsPrintExpanding] = useState(false);
+  const cancelMediaSignalRef = useRef<{ cancelled: boolean }>({ cancelled: false });
   const [previewGallery, setPreviewGallery] = useState<{
     items: MediaGalleryEntry[];
     initialIndex: number;
@@ -150,7 +156,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     () => report.photoEvidenceItems.map((item) => item.id),
     [report.photoEvidenceItems]
   );
-  const photoTargetIdsKey = photoTargetIds.join(',');
 
   const missingIds = useMemo(() => {
     if (!config.sections.photographicEvidence || config.photoMode === 'none') return [];
@@ -161,12 +166,20 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const loadAllMissingPhotos = useCallback(async (): Promise<Record<string, FacilityMediaVaultDoc>> => {
     if (missingIds.length === 0) return mediaMap;
 
+    const signal = { cancelled: false };
+    cancelMediaSignalRef.current = signal;
     setIsLoadingMedia(true);
     setMediaProgress({ loaded: 0, total: missingIds.length });
     try {
-      const fetched = await fetchFacilityMediaBatch(missingIds, (loaded, total) => {
-        setMediaProgress({ loaded, total });
-      });
+      const fetched = await fetchFacilityMediaBatch(
+        missingIds,
+        (loaded, total) => {
+          if (!signal.cancelled) {
+            setMediaProgress({ loaded, total });
+          }
+        },
+        signal
+      );
       const merged = { ...mediaMap, ...fetched };
       setMediaMap(merged);
       return merged;
@@ -175,45 +188,57 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     }
   }, [missingIds, mediaMap]);
 
-  // Auto-load batch photos smoothly whenever photographic evidence section is visible
+  const handleCancelMediaLoad = () => {
+    cancelMediaSignalRef.current.cancelled = true;
+    setIsLoadingMedia(false);
+  };
+
+  // Restore paginated preview automatically after browser print dialog closes
   useEffect(() => {
-    if (
-      studioTab !== 'preview' ||
-      !config.sections.photographicEvidence ||
-      config.photoMode === 'none' ||
-      missingIds.length === 0 ||
-      isLoadingMedia
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    fetchFacilityMediaBatch(missingIds, (loaded, total) => {
-      if (!cancelled) {
-        setIsLoadingMedia(true);
-        setMediaProgress({ loaded, total });
-      }
-    })
-      .then((fetched) => {
-        if (!cancelled) {
-          setMediaMap((prev) => ({ ...prev, ...fetched }));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingMedia(false);
-      });
-
+    const onAfterPrint = () => setIsPrintExpanding(false);
+    window.addEventListener('afterprint', onAfterPrint);
     return () => {
-      cancelled = true;
+      cancelMediaSignalRef.current.cancelled = true;
+      window.removeEventListener('afterprint', onAfterPrint);
     };
-  }, [
-    studioTab,
-    config.sections.photographicEvidence,
-    config.photoMode,
-    photoTargetIdsKey,
-    missingIds,
-    isLoadingMedia,
-  ]);
+  }, []);
+
+  const DETAILS_PAGE_SIZE = 50;
+  const PHOTOS_PAGE_SIZE = 24;
+  const NOTES_PAGE_SIZE = 50;
+
+  const totalDetailsPages = Math.max(1, Math.ceil(report.detailItems.length / DETAILS_PAGE_SIZE));
+  const safeDetailsPage = Math.min(detailsPage, totalDetailsPages);
+  const visibleDetailItems = isPrintExpanding
+    ? report.detailItems
+    : report.detailItems.slice(
+        (safeDetailsPage - 1) * DETAILS_PAGE_SIZE,
+        safeDetailsPage * DETAILS_PAGE_SIZE
+      );
+
+  const totalPhotosPages = Math.max(1, Math.ceil(report.photoEvidenceItems.length / PHOTOS_PAGE_SIZE));
+  const safePhotosPage = Math.min(photosPage, totalPhotosPages);
+  const visiblePhotoItems = isPrintExpanding
+    ? report.photoEvidenceItems
+    : report.photoEvidenceItems.slice(
+        (safePhotosPage - 1) * PHOTOS_PAGE_SIZE,
+        safePhotosPage * PHOTOS_PAGE_SIZE
+      );
+
+  const totalNotesPages = Math.max(1, Math.ceil(report.fieldNotes.length / NOTES_PAGE_SIZE));
+  const safeNotesPage = Math.min(notesPage, totalNotesPages);
+  const visibleFieldNotes = isPrintExpanding
+    ? report.fieldNotes
+    : report.fieldNotes.slice(
+        (safeNotesPage - 1) * NOTES_PAGE_SIZE,
+        safeNotesPage * NOTES_PAGE_SIZE
+      );
+
+  const isHeavyReport =
+    (config.sections.fullDetailsTable && report.detailItems.length > 400) ||
+    (config.sections.photographicEvidence &&
+      config.photoMode !== 'none' &&
+      report.photoEvidenceItems.length > 50);
 
   const applyPreset = (presetId: Exclude<ReportPresetId, 'custom'>) => {
     const preset = REPORT_PRESETS[presetId];
@@ -281,16 +306,19 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     setStudioTab('preview');
     if (config.sections.photographicEvidence && config.photoMode !== 'none' && missingPhotoCount > 0) {
       await loadAllMissingPhotos();
+      if (cancelMediaSignalRef.current.cancelled) return;
     }
+    setIsPrintExpanding(true);
     setTimeout(() => {
       window.print();
-    }, 150);
+    }, 250);
   };
 
   const handleExportHtml = async () => {
     let activeMedia = mediaMap;
     if (config.sections.photographicEvidence && config.photoMode !== 'none' && missingPhotoCount > 0) {
       activeMedia = await loadAllMissingPhotos();
+      if (cancelMediaSignalRef.current.cancelled) return;
     }
     const html = buildStandaloneHtmlReport(report, config, activeMedia);
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
@@ -441,25 +469,34 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
         {/* Batch Media Progress Banner */}
         {isLoadingMedia && (
-          <div className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 flex items-center justify-between gap-3 text-xs text-blue-900 print:hidden">
+          <div className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900 print:hidden">
             <div className="flex items-center gap-2 font-bold">
               <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
               <span>
-                جاري تحميل كافة الصور والمرفقات من Supabase لضمان شمولية التقرير بدون أي اقتطاع (
-                {mediaProgress.loaded} من {mediaProgress.total})...
+                جاري تحميل كافة الصور والمرفقات من Supabase ({mediaProgress.loaded} من{' '}
+                {mediaProgress.total})...
               </span>
             </div>
-            <div className="w-40 h-2 rounded-full bg-blue-200 overflow-hidden">
-              <div
-                className="h-full bg-blue-600 transition-all"
-                style={{
-                  width: `${
-                    mediaProgress.total > 0
-                      ? Math.round((mediaProgress.loaded / mediaProgress.total) * 100)
-                      : 0
-                  }%`,
-                }}
-              />
+            <div className="flex items-center gap-2">
+              <div className="w-36 h-2 rounded-full bg-blue-200 overflow-hidden">
+                <div
+                  className="h-full bg-blue-600 transition-all"
+                  style={{
+                    width: `${
+                      mediaProgress.total > 0
+                        ? Math.round((mediaProgress.loaded / mediaProgress.total) * 100)
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelMediaLoad}
+                className="px-2.5 py-1 rounded-lg bg-white border border-rose-300 text-rose-700 text-[11px] font-bold hover:bg-rose-50"
+              >
+                إيقاف التحميل
+              </button>
             </div>
           </div>
         )}
@@ -749,9 +786,28 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
               {/* 4. Modular Sections & Photo / Output Customization */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-                  <h3 className="text-sm font-bold text-slate-900">
-                    4. اختيار أقسام ومحتوى التقرير
-                  </h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      4. اختيار أقسام ومحتوى التقرير
+                    </h3>
+                    <div className="flex items-center gap-2 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => applyPreset('executive')}
+                        className="text-slate-600 hover:text-slate-900 hover:underline"
+                      >
+                        الأساسية فقط
+                      </button>
+                      <span className="text-slate-300">|</span>
+                      <button
+                        type="button"
+                        onClick={() => applyPreset('full_operational')}
+                        className="text-blue-700 hover:underline"
+                      >
+                        تحديد الكل
+                      </button>
+                    </div>
+                  </div>
                   <div className="space-y-2">
                     {SECTION_LABELS.map((sec) => (
                       <label
@@ -906,14 +962,35 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 </div>
               </div>
 
+              {isHeavyReport && (
+                <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold block">تنبيه حجم التقرير المختار:</span>
+                    <span>
+                      التقرير الحالي يشمل {report.detailItems.length} سجلاً و
+                      {report.photoEvidenceItems.length} مرفقاً مصوراً. المعاينة على الشاشة مقسّمة
+                      تلقائياً لحماية سرعة المتصفح، بينما الطباعة وملف HTML/CSV تصدر البيانات كاملة
+                      100% بدون اقتطاع. لتسريع الطباعة يمكنك تضييق الفترة الزمنية أو اختيار مبانٍ
+                      محددة.
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div className="flex justify-end pt-2">
                 <button
                   type="button"
-                  onClick={() => setStudioTab('preview')}
+                  onClick={() => {
+                    setDetailsPage(1);
+                    setPhotosPage(1);
+                    setNotesPage(1);
+                    setStudioTab('preview');
+                  }}
                   className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition flex items-center gap-2"
                 >
                   <FileText className="w-4 h-4" />
-                  <span>عرض ومعاينة التقرير الكامل ({report.detailItems.length} سجل)</span>
+                  <span>إنشاء ومعاينة التقرير ({report.detailItems.length} سجل)</span>
                 </button>
               </div>
             </div>
@@ -1129,6 +1206,36 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       </tbody>
                     </table>
                   </div>
+                  {!isPrintExpanding && totalDetailsPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
+                      <span>
+                        عرض {(safeDetailsPage - 1) * DETAILS_PAGE_SIZE + 1} -{' '}
+                        {Math.min(safeDetailsPage * DETAILS_PAGE_SIZE, report.detailItems.length)}{' '}
+                        من أصل {report.detailItems.length} (الطباعة والتصدير تشمل الكل 100%)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeDetailsPage <= 1}
+                          onClick={() => setDetailsPage((p) => Math.max(1, p - 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          السابق
+                        </button>
+                        <span className="font-mono font-bold px-2">
+                          {safeDetailsPage} / {totalDetailsPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeDetailsPage >= totalDetailsPages}
+                          onClick={() => setDetailsPage((p) => Math.min(totalDetailsPages, p + 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          التالي
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1308,6 +1415,36 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       </tbody>
                     </table>
                   </div>
+                  {!isPrintExpanding && totalDetailsPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
+                      <span>
+                        عرض {(safeDetailsPage - 1) * DETAILS_PAGE_SIZE + 1} -{' '}
+                        {Math.min(safeDetailsPage * DETAILS_PAGE_SIZE, report.detailItems.length)}{' '}
+                        من أصل {report.detailItems.length} (الطباعة والتصدير تشمل الكل 100%)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeDetailsPage <= 1}
+                          onClick={() => setDetailsPage((p) => Math.max(1, p - 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          السابق
+                        </button>
+                        <span className="font-mono font-bold px-2">
+                          {safeDetailsPage} / {totalDetailsPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeDetailsPage >= totalDetailsPages}
+                          onClick={() => setDetailsPage((p) => Math.min(totalDetailsPages, p + 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          التالي
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1336,14 +1473,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {report.detailItems.length === 0 ? (
+                        {visibleDetailItems.length === 0 ? (
                           <tr>
                             <td colSpan={8} className="p-4 text-center text-slate-400">
                               لا توجد سجلات مطابقة للفلاتر والفترة المحددة
                             </td>
                           </tr>
                         ) : (
-                          report.detailItems.map((item) => (
+                          visibleDetailItems.map((item) => (
                             <tr key={item.id} className="hover:bg-slate-50">
                               <td className="p-2 font-mono font-bold text-blue-700 break-all">
                                 {item.id}
@@ -1389,6 +1526,36 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       </tbody>
                     </table>
                   </div>
+                  {!isPrintExpanding && totalDetailsPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
+                      <span>
+                        عرض {(safeDetailsPage - 1) * DETAILS_PAGE_SIZE + 1} -{' '}
+                        {Math.min(safeDetailsPage * DETAILS_PAGE_SIZE, report.detailItems.length)}{' '}
+                        من أصل {report.detailItems.length} (الطباعة والتصدير تشمل الكل 100%)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeDetailsPage <= 1}
+                          onClick={() => setDetailsPage((p) => Math.max(1, p - 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          السابق
+                        </button>
+                        <span className="font-mono font-bold px-2">
+                          {safeDetailsPage} / {totalDetailsPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeDetailsPage >= totalDetailsPages}
+                          onClick={() => setDetailsPage((p) => Math.min(totalDetailsPages, p + 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          التالي
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1424,7 +1591,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                         config.photoColumns === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'
                       } gap-3`}
                     >
-                      {report.photoEvidenceItems.map((item) => {
+                      {visiblePhotoItems.map((item) => {
                         const photos = extractVaultPhotosForReport(
                           item,
                           mediaMap[item.id],
@@ -1503,6 +1670,39 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       })}
                     </div>
                   )}
+                  {!isPrintExpanding && totalPhotosPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
+                      <span>
+                        معاينة صور {(safePhotosPage - 1) * PHOTOS_PAGE_SIZE + 1} -{' '}
+                        {Math.min(
+                          safePhotosPage * PHOTOS_PAGE_SIZE,
+                          report.photoEvidenceItems.length
+                        )}{' '}
+                        من أصل {report.photoEvidenceItems.length} (الطباعة وملف HTML تشمل جميع الصور)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safePhotosPage <= 1}
+                          onClick={() => setPhotosPage((p) => Math.max(1, p - 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          السابق
+                        </button>
+                        <span className="font-mono font-bold px-2">
+                          {safePhotosPage} / {totalPhotosPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safePhotosPage >= totalPhotosPages}
+                          onClick={() => setPhotosPage((p) => Math.min(totalPhotosPages, p + 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          التالي
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1514,7 +1714,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                     <span>سجل الملاحظات الميدانية وأسباب الرفض ({report.fieldNotes.length})</span>
                   </h3>
                   <div className="space-y-2">
-                    {report.fieldNotes.map((n, idx) => (
+                    {visibleFieldNotes.map((n, idx) => (
                       <div
                         key={`${n.fixtureId}-${idx}`}
                         className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs break-inside-avoid"
@@ -1533,6 +1733,36 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       </div>
                     ))}
                   </div>
+                  {!isPrintExpanding && totalNotesPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
+                      <span>
+                        عرض {(safeNotesPage - 1) * NOTES_PAGE_SIZE + 1} -{' '}
+                        {Math.min(safeNotesPage * NOTES_PAGE_SIZE, report.fieldNotes.length)} من أصل{' '}
+                        {report.fieldNotes.length}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={safeNotesPage <= 1}
+                          onClick={() => setNotesPage((p) => Math.max(1, p - 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          السابق
+                        </button>
+                        <span className="font-mono font-bold px-2">
+                          {safeNotesPage} / {totalNotesPages}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={safeNotesPage >= totalNotesPages}
+                          onClick={() => setNotesPage((p) => Math.min(totalNotesPages, p + 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
+                        >
+                          التالي
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

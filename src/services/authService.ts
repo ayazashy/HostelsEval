@@ -35,6 +35,7 @@ const DEFAULT_FEATURE_FLAGS: AdminFeatureFlags = {
   enableLeaderAudits: true,
   enablePhotoCapture: true,
   enableOfficialReports: true,
+  officialReportAllowedRoles: ['building_leader', 'viewer'],
   enablePublicView: true,
   requireMaintenanceClosurePhoto: true,
 };

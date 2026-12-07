@@ -328,11 +328,14 @@ export interface BuildingLeaderAuth {
 // Admin & Security V2 Additions
 // ----------------------------------------------------------------------------
 
+export type ReportAllowedRole = 'building_leader' | 'maintenance' | 'cleaning' | 'viewer';
+
 export interface AdminFeatureFlags {
   enable3DTwin: boolean;
   enableLeaderAudits: boolean;
   enablePhotoCapture: boolean;
   enableOfficialReports: boolean;
+  officialReportAllowedRoles?: ReportAllowedRole[];
   enablePublicView: boolean;
   requireMaintenanceClosurePhoto: boolean;
 }

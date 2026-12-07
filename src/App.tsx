@@ -61,6 +61,7 @@ import {
   computeMaintenanceRemaining,
 } from './utils/maintenanceGate';
 import { calculateWingHealth, evaluationHasLeak } from './utils/healthScore';
+import { canRoleOpenOfficialReports } from './utils/reportEngine';
 
 function isViewAuthorized(
   view: AppViewMode,
@@ -579,8 +580,7 @@ export function App() {
     !!auth && auth.buildingId.toUpperCase() === currentBuilding.id.toUpperCase();
   const canEditCurrentBuilding = isAdmin || isOwnLeaderBuilding;
   const canViewSensitiveDetails = isAdmin || isViewerRole || isOwnLeaderBuilding;
-  const canOpenOfficialReport =
-    featureFlags.enableOfficialReports && (isAdmin || isViewerRole || !!auth);
+  const canOpenOfficialReport = canRoleOpenOfficialReports(featureFlags, currentUserRole);
 
   const pendingEvalCount =
     isAdmin || auth
@@ -693,7 +693,10 @@ export function App() {
             }}
             isAuthenticated={canEditCurrentBuilding}
             canViewSensitiveDetails={canViewSensitiveDetails}
-            canOpenReport={canOpenOfficialReport && (isAdmin || isViewerRole || isOwnLeaderBuilding)}
+            canOpenReport={
+              canOpenOfficialReport &&
+              (isAdmin || isViewerRole || !!maintenanceAuth || isOwnLeaderBuilding)
+            }
             canResolveTimeline={canEditCurrentBuilding}
             isViewerOnly={isViewerRole}
             currentUserName={

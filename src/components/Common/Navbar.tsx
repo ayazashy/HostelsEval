@@ -8,6 +8,8 @@ import {
   MaintenanceAuth,
   AdminFeatureFlags,
 } from '../../types/hostel';
+import { resolveCurrentUserRole } from '../../utils/maintenanceGate';
+import { canRoleOpenOfficialReports } from '../../utils/reportEngine';
 import {
   Sliders,
   LogOut,
@@ -71,8 +73,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   const canViewKPI = isAdmin || isViewerOnly;
   const showLeaderTab = isAdmin || isLeaderStaff || isPublicGuest;
   const showMaintenanceTab = isAdmin || isTechStaff || isPublicGuest;
-  const canOpenOfficialReport =
-    featureFlags.enableOfficialReports && (isAdmin || isViewerOnly || isLeaderStaff);
+  const activeRole = resolveCurrentUserRole(isAdmin, auth, maintenanceAuth);
+  const canOpenOfficialReport = canRoleOpenOfficialReports(featureFlags, activeRole);
 
   return (
     <>
