@@ -1,7 +1,7 @@
 // ============================================================================
-// استوديو التقارير الشاملة القابلة للتخصيص (Comprehensive Customizable Report Studio)
-// يدعم تحديد المدة الزمنية بدقة، الفلترة الكاملة، عرض جميع المباني والمرافق بدون اقتطاع،
-// تحميل دفعي تلقائي لجميع صور قبل/بعد الإصلاح، والطباعة/PDF و HTML المستقل و CSV.
+// استوديو التقارير الرسمية القابلة للتخصيص (Institutional A4 Report Studio)
+// معاينة A4 مطابقة تماماً للطباعة عبر مستند معزول + تصدير PDF معزول بدون طباعة
+// صفحات المنصة + تصدير Word (.doc) + HTML أرشيفي مستقل + Excel (.csv)
 // ============================================================================
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -19,12 +19,10 @@ import {
 } from '../../config/facilityTemplates';
 import { getBuildingStructure } from '../../utils/buildingStructureStore';
 import { fetchFacilityMediaBatch } from '../../services/firestoreService';
-import { ImageViewerModal, MediaGalleryEntry } from '../Common/ImageViewerModal';
 import {
   ComprehensiveReportData,
   REPORT_PRESETS,
   ReportConfig,
-  ReportDetailItem,
   ReportPeriodPreset,
   ReportPhotoMode,
   ReportPresetId,
@@ -32,34 +30,30 @@ import {
   ReportSortOrder,
   buildComprehensiveReport,
   buildReportCsv,
-  buildStandaloneHtmlReport,
   createDefaultReportConfig,
-  extractVaultPhotosForReport,
-  formatEnDate,
-  formatEnDateTime,
 } from '../../utils/reportEngine';
 import {
+  buildInstitutionalReportDocument,
+  loadOfficialLogoDataUrl,
+  printIsolatedReportDocument,
+} from '../../utils/reportDocumentBuilder';
+import {
   AlertTriangle,
-  Building2,
   Calendar,
   Camera,
-  CheckCircle2,
-  Clock,
+  Eye,
+  EyeOff,
   FileCode2,
+  FileDown,
   FileSpreadsheet,
   FileText,
   Filter,
-  Image as ImageIcon,
   Layers,
   Loader2,
-  Maximize2,
   Printer,
   ShieldCheck,
   Sliders,
-  Wrench,
   X,
-  Eye,
-  EyeOff,
 } from 'lucide-react';
 
 interface OfficialReportModalProps {
@@ -74,7 +68,7 @@ const PERIOD_OPTIONS: Array<{ id: ReportPeriodPreset; labelAr: string }> = [
   { id: 'last_7_days', labelAr: 'آخر 7 أيام' },
   { id: 'last_14_days', labelAr: 'آخر 14 يوماً' },
   { id: 'last_30_days', labelAr: 'آخر 30 يوماً' },
-  { id: 'this_month', labelAr: 'هذا الشهر' },
+  { id: 'this_month', labelAr: 'الشهر الحالي' },
   { id: 'last_month', labelAr: 'الشهر الماضي' },
   { id: 'semester', labelAr: 'الفصل الدراسي' },
   { id: 'all', labelAr: 'جميع السجلات' },
@@ -82,16 +76,16 @@ const PERIOD_OPTIONS: Array<{ id: ReportPeriodPreset; labelAr: string }> = [
 ];
 
 const SECTION_LABELS: Array<{ key: keyof ReportSectionsConfig; labelAr: string }> = [
-  { key: 'coverAndHeader', labelAr: 'الترويسة الرسمية وبيانات الفترة' },
-  { key: 'executiveKpis', labelAr: 'الملخص التنفيذي ومؤشرات الأداء' },
-  { key: 'buildingsPerformance', labelAr: 'جدول جميع المباني المشمولة (بدون اختصار)' },
-  { key: 'defectsAnalytics', labelAr: 'تحليل الأعطال والأقسام والمرافق المتكررة' },
-  { key: 'maintenanceSla', labelAr: 'مؤشرات الصيانة وماكسمو وزمن الإغلاق SLA' },
-  { key: 'leadersPerformance', labelAr: 'أداء والتزام رواد المباني في الفترة' },
-  { key: 'fullDetailsTable', labelAr: 'الجدول التفصيلي الكامل لجميع المرافق' },
-  { key: 'photographicEvidence', labelAr: 'ملحق التوثيق المصور الكامل' },
-  { key: 'fieldNotesLog', labelAr: 'سجل الملاحظات الميدانية وأسباب الرفض' },
-  { key: 'recommendationsAndSignoff', labelAr: 'التوصيات الذكية وتوقيع الاعتماد' },
+  { key: 'coverAndHeader', labelAr: 'صفحة الغلاف الرسمية وفهرس المحتويات' },
+  { key: 'executiveKpis', labelAr: 'الملخص التنفيذي ومؤشرات الأداء والرسوم البيانية' },
+  { key: 'buildingsPerformance', labelAr: 'جدول تقييم جاهزية وأداء المباني السكنية' },
+  { key: 'defectsAnalytics', labelAr: 'التحليل الفني للأعطال والتخصصات والأكثر تكراراً' },
+  { key: 'maintenanceSla', labelAr: 'كفاءة الصيانة وماكسمو وزمن الاستجابة والمتأخرات' },
+  { key: 'leadersPerformance', labelAr: 'متابعة والتزام رواد المباني السكنية' },
+  { key: 'fullDetailsTable', labelAr: 'السجل التفصيلي للبلاغات والمرافق' },
+  { key: 'photographicEvidence', labelAr: 'ملحق التوثيق الميداني المصور (مرتب حسب المبنى)' },
+  { key: 'fieldNotesLog', labelAr: 'سجل الملاحظات والتقارير الميدانية' },
+  { key: 'recommendationsAndSignoff', labelAr: 'التوصيات التنفيذية وجدول الاعتماد الرسمي' },
 ];
 
 export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
@@ -103,10 +97,12 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const [config, setConfig] = useState<ReportConfig>(() =>
     createDefaultReportConfig(scopedBuildingId)
   );
-  // Start in 'customize' so opening the modal is instant and never renders thousands of rows before selection
+  // Opens on customize first so heavy tables/photos never freeze the browser on open
   const [studioTab, setStudioTab] = useState<'customize' | 'preview'>('customize');
   const [mediaMap, setMediaMap] = useState<Record<string, FacilityMediaVaultDoc>>({});
+  const [logoDataUrl, setLogoDataUrl] = useState<string | undefined>(undefined);
   const [isLoadingMedia, setIsLoadingMedia] = useState(false);
+  const [isPreparingExport, setIsPreparingExport] = useState(false);
   const [mediaProgress, setMediaProgress] = useState<{ loaded: number; total: number }>({
     loaded: 0,
     total: 0,
@@ -114,13 +110,20 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
   const [detailsPage, setDetailsPage] = useState(1);
   const [photosPage, setPhotosPage] = useState(1);
   const [notesPage, setNotesPage] = useState(1);
-  const [isPrintExpanding, setIsPrintExpanding] = useState(false);
   const cancelMediaSignalRef = useRef<{ cancelled: boolean }>({ cancelled: false });
-  const [previewGallery, setPreviewGallery] = useState<{
-    items: MediaGalleryEntry[];
-    initialIndex: number;
-    title: string;
-  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    loadOfficialLogoDataUrl()
+      .then((url) => {
+        if (active && url) setLogoDataUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      cancelMediaSignalRef.current.cancelled = true;
+    };
+  }, []);
 
   const visibleBuildings = useMemo(
     () =>
@@ -193,46 +196,52 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     setIsLoadingMedia(false);
   };
 
-  // Restore paginated preview automatically after browser print dialog closes
-  useEffect(() => {
-    const onAfterPrint = () => setIsPrintExpanding(false);
-    window.addEventListener('afterprint', onAfterPrint);
-    return () => {
-      cancelMediaSignalRef.current.cancelled = true;
-      window.removeEventListener('afterprint', onAfterPrint);
-    };
-  }, []);
-
   const DETAILS_PAGE_SIZE = 50;
   const PHOTOS_PAGE_SIZE = 24;
   const NOTES_PAGE_SIZE = 50;
 
   const totalDetailsPages = Math.max(1, Math.ceil(report.detailItems.length / DETAILS_PAGE_SIZE));
   const safeDetailsPage = Math.min(detailsPage, totalDetailsPages);
-  const visibleDetailItems = isPrintExpanding
-    ? report.detailItems
-    : report.detailItems.slice(
-        (safeDetailsPage - 1) * DETAILS_PAGE_SIZE,
-        safeDetailsPage * DETAILS_PAGE_SIZE
-      );
-
   const totalPhotosPages = Math.max(1, Math.ceil(report.photoEvidenceItems.length / PHOTOS_PAGE_SIZE));
   const safePhotosPage = Math.min(photosPage, totalPhotosPages);
-  const visiblePhotoItems = isPrintExpanding
-    ? report.photoEvidenceItems
-    : report.photoEvidenceItems.slice(
-        (safePhotosPage - 1) * PHOTOS_PAGE_SIZE,
-        safePhotosPage * PHOTOS_PAGE_SIZE
-      );
-
   const totalNotesPages = Math.max(1, Math.ceil(report.fieldNotes.length / NOTES_PAGE_SIZE));
   const safeNotesPage = Math.min(notesPage, totalNotesPages);
-  const visibleFieldNotes = isPrintExpanding
-    ? report.fieldNotes
-    : report.fieldNotes.slice(
-        (safeNotesPage - 1) * NOTES_PAGE_SIZE,
-        safeNotesPage * NOTES_PAGE_SIZE
-      );
+
+  const baseHref = typeof window !== 'undefined' ? window.location.href : undefined;
+
+  // Isolated WYSIWYG A4 preview HTML (paginated on screen for instant 60fps rendering)
+  const previewDocumentHtml = useMemo(() => {
+    if (studioTab !== 'preview') return '';
+    return buildInstitutionalReportDocument(report, config, mediaMap, {
+      logoDataUrl,
+      baseHref,
+      isScreenPreview: true,
+      previewLimits: {
+        detailsSlice: {
+          start: (safeDetailsPage - 1) * DETAILS_PAGE_SIZE,
+          end: safeDetailsPage * DETAILS_PAGE_SIZE,
+        },
+        photosSlice: {
+          start: (safePhotosPage - 1) * PHOTOS_PAGE_SIZE,
+          end: safePhotosPage * PHOTOS_PAGE_SIZE,
+        },
+        notesSlice: {
+          start: (safeNotesPage - 1) * NOTES_PAGE_SIZE,
+          end: safeNotesPage * NOTES_PAGE_SIZE,
+        },
+      },
+    });
+  }, [
+    studioTab,
+    report,
+    config,
+    mediaMap,
+    logoDataUrl,
+    baseHref,
+    safeDetailsPage,
+    safePhotosPage,
+    safeNotesPage,
+  ]);
 
   const isHeavyReport =
     (config.sections.fullDetailsTable && report.detailItems.length > 400) ||
@@ -302,75 +311,119 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
     }));
   };
 
-  const handlePrintPdf = async () => {
-    setStudioTab('preview');
-    if (config.sections.photographicEvidence && config.photoMode !== 'none' && missingPhotoCount > 0) {
-      await loadAllMissingPhotos();
-      if (cancelMediaSignalRef.current.cancelled) return;
-    }
-    setIsPrintExpanding(true);
-    setTimeout(() => {
-      window.print();
-    }, 250);
-  };
-
-  const handleExportHtml = async () => {
+  const ensureFullExportAssets = async (): Promise<{
+    activeMedia: Record<string, FacilityMediaVaultDoc>;
+    resolvedLogo: string | undefined;
+    cancelled: boolean;
+  }> => {
     let activeMedia = mediaMap;
     if (config.sections.photographicEvidence && config.photoMode !== 'none' && missingPhotoCount > 0) {
       activeMedia = await loadAllMissingPhotos();
-      if (cancelMediaSignalRef.current.cancelled) return;
+      if (cancelMediaSignalRef.current.cancelled) {
+        return { activeMedia, resolvedLogo: logoDataUrl, cancelled: true };
+      }
     }
-    const html = buildStandaloneHtmlReport(report, config, activeMedia);
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `hostelseval-report-${report.referenceCode}.html`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const resolvedLogo = logoDataUrl || (await loadOfficialLogoDataUrl());
+    if (resolvedLogo && !logoDataUrl) setLogoDataUrl(resolvedLogo);
+    return { activeMedia, resolvedLogo, cancelled: false };
   };
 
+  // Isolated A4 Vector PDF / Official Print (ZERO webpage bleed)
+  const handleExportPdfPrint = async () => {
+    setIsPreparingExport(true);
+    try {
+      const { activeMedia, resolvedLogo, cancelled } = await ensureFullExportAssets();
+      if (cancelled) return;
+      const fullHtml = buildInstitutionalReportDocument(report, config, activeMedia, {
+        logoDataUrl: resolvedLogo,
+        baseHref,
+        isScreenPreview: false,
+      });
+      await printIsolatedReportDocument(
+        fullHtml,
+        `${config.customTitle} - ${report.referenceCode}`
+      );
+    } finally {
+      setIsPreparingExport(false);
+    }
+  };
+
+  // Direct Microsoft Word (.doc) Export with RTL A4 formatting & embedded photos
+  const handleExportWordDoc = async () => {
+    setIsPreparingExport(true);
+    try {
+      const { activeMedia, resolvedLogo, cancelled } = await ensureFullExportAssets();
+      if (cancelled) return;
+      const wordHtml = buildInstitutionalReportDocument(report, config, activeMedia, {
+        logoDataUrl: resolvedLogo,
+        isScreenPreview: false,
+        forWordExport: true,
+      });
+      const blob = new Blob([`\uFEFF${wordHtml}`], {
+        type: 'application/msword;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `KSU-Housing-Report-${report.referenceCode}.doc`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setIsPreparingExport(false);
+    }
+  };
+
+  // Offline Archival HTML Export (100% self-contained with embedded logo & photos)
+  const handleExportHtml = async () => {
+    setIsPreparingExport(true);
+    try {
+      const { activeMedia, resolvedLogo, cancelled } = await ensureFullExportAssets();
+      if (cancelled) return;
+      const fullHtml = buildInstitutionalReportDocument(report, config, activeMedia, {
+        logoDataUrl: resolvedLogo,
+        isScreenPreview: false,
+      });
+      const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `KSU-Housing-Report-${report.referenceCode}.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setIsPreparingExport(false);
+    }
+  };
+
+  // Sanitized Excel / CSV Export
   const handleExportCsv = () => {
     const csv = buildReportCsv(report);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `hostelseval-data-${report.referenceCode}.csv`;
+    a.download = `KSU-Housing-Data-${report.referenceCode}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const openPhotoLightbox = (item: ReportDetailItem, startIdx: number) => {
-    const photos = extractVaultPhotosForReport(item, mediaMap[item.id], config.photoMode);
-    if (photos.length === 0) return;
-    setPreviewGallery({
-      items: photos.map((p) => ({ url: p.url, type: 'image', label: p.label })),
-      initialIndex: startIdx,
-      title: `${item.buildingId} • ${item.zoneNameAr} • ${item.fixtureNameAr} (${item.id})`,
-    });
-  };
+  const busy = isLoadingMedia || isPreparingExport;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto print:static print:p-0 print:bg-white print:block"
+      className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
       dir="rtl"
     >
-      <div className="bg-white border border-slate-200 w-full max-w-7xl rounded-2xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden print:max-w-none print:max-h-none print:overflow-visible print:border-0 print:shadow-none print:rounded-none">
-        {/* Dynamic Print Page Orientation Rule */}
-        <style>
-          {`@media print { @page { size: A4 ${config.printOrientation}; margin: 11mm; } }`}
-        </style>
-
-        {/* Top Studio Toolbar (Hidden in Print) */}
-        <div className="p-3.5 sm:p-4 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3 print:hidden">
+      <div className="bg-white border border-slate-200 w-full max-w-7xl rounded-2xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden">
+        {/* Top Studio Toolbar */}
+        <div className="p-3.5 sm:p-4 bg-slate-50 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                استوديو التقارير الشاملة القابلة للتخصيص
+                استوديو التقارير الرسمية القابلة للتخصيص
               </h2>
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
                 <span className="font-bold text-blue-700">
@@ -379,12 +432,12 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 <span>•</span>
                 <span>{report.scopedBuildingIds.length} مبنى</span>
                 <span>•</span>
-                <span>{report.detailItems.length} مرفقاً مطابقاً</span>
+                <span>{report.detailItems.length} سجل مطابق</span>
                 {config.sections.photographicEvidence && config.photoMode !== 'none' && (
                   <>
                     <span>•</span>
                     <span className="text-emerald-700 font-bold">
-                      {report.photoEvidenceItems.length} مرفقاً مصوراً بدون اختصار
+                      {report.photoEvidenceItems.length} مرفق مصور
                     </span>
                   </>
                 )}
@@ -405,11 +458,16 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 }`}
               >
                 <Sliders className="w-3.5 h-3.5" />
-                <span>تخصيص التقرير</span>
+                <span>إعداد التقرير</span>
               </button>
               <button
                 type="button"
-                onClick={() => setStudioTab('preview')}
+                onClick={() => {
+                  setDetailsPage(1);
+                  setPhotosPage(1);
+                  setNotesPage(1);
+                  setStudioTab('preview');
+                }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
                   studioTab === 'preview'
                     ? 'bg-slate-900 text-white'
@@ -417,43 +475,56 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 }`}
               >
                 <FileText className="w-3.5 h-3.5" />
-                <span>معاينة التقرير</span>
+                <span>معاينة A4</span>
               </button>
             </div>
 
             <button
               type="button"
               onClick={handleExportCsv}
+              disabled={busy}
               className="px-3 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-bold rounded-xl transition flex items-center gap-1.5"
-              title="تصدير البيانات الكاملة بصيغة Excel CSV"
+              title="تصدير البيانات الجدولية بصيغة Excel CSV"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-              <span>Excel / CSV</span>
+              <span>Excel</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportWordDoc}
+              disabled={busy}
+              className="px-3 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-bold rounded-xl transition flex items-center gap-1.5"
+              title="تحميل مستند Word رسمي قابل للتحرير والتوقيع"
+            >
+              <FileDown className="w-3.5 h-3.5 text-blue-700" />
+              <span>Word (.doc)</span>
             </button>
 
             <button
               type="button"
               onClick={handleExportHtml}
-              disabled={isLoadingMedia}
+              disabled={busy}
               className="px-3 py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 text-xs font-bold rounded-xl transition flex items-center gap-1.5"
-              title="تصدير ملف HTML مستقل يحمل كافة الصور للعرض دون إنترنت"
+              title="حفظ نسخة HTML أرشيفية مستقلة مع كافة الصور"
             >
               <FileCode2 className="w-3.5 h-3.5 text-indigo-600" />
-              <span>HTML مستقل بالصور</span>
+              <span>HTML أرشيفي</span>
             </button>
 
             <button
               type="button"
-              onClick={handlePrintPdf}
-              disabled={isLoadingMedia}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-sm"
+              onClick={handleExportPdfPrint}
+              disabled={busy}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 shadow-sm"
+              title="تصدير مستند A4 رسمي معزول للطباعة أو الحفظ كـ PDF"
             >
-              {isLoadingMedia ? (
+              {busy ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Printer className="w-3.5 h-3.5" />
               )}
-              <span>طباعة / PDF</span>
+              <span>تصدير PDF / طباعة رسمية</span>
             </button>
 
             <button
@@ -469,11 +540,11 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
         {/* Batch Media Progress Banner */}
         {isLoadingMedia && (
-          <div className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900 print:hidden">
+          <div className="px-4 py-2.5 bg-blue-50 border-b border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900">
             <div className="flex items-center gap-2 font-bold">
               <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
               <span>
-                جاري تحميل كافة الصور والمرفقات من Supabase ({mediaProgress.loaded} من{' '}
+                جاري تجهيز الصور والمرفقات الميدانية ({mediaProgress.loaded} من{' '}
                 {mediaProgress.total})...
               </span>
             </div>
@@ -502,14 +573,14 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
         )}
 
         {/* Studio Body */}
-        <div className="flex-1 overflow-y-auto bg-slate-100/70 p-3 sm:p-6 print:p-0 print:bg-white print:overflow-visible">
-          {studioTab === 'customize' ? (
-            <div className="max-w-5xl mx-auto space-y-5 print:hidden">
-              {/* 1. Quick Presets */}
+        {studioTab === 'customize' ? (
+          <div className="flex-1 overflow-y-auto bg-slate-100/70 p-3 sm:p-6">
+            <div className="max-w-5xl mx-auto space-y-5">
+              {/* 1. Presets */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <Layers className="w-4 h-4 text-blue-600" />
-                  <span>1. اختيار نمط التقرير الجاهز (أو خصّص يدوياً بالأسفل)</span>
+                  <span>1. اختيار قالب التقرير الجاهز</span>
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   {(Object.keys(REPORT_PRESETS) as Array<Exclude<ReportPresetId, 'custom'>>).map(
@@ -536,7 +607,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 </div>
               </div>
 
-              {/* 2. Date Window & Comparison */}
+              {/* 2. Date Window */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <Calendar className="w-4 h-4 text-indigo-600" />
@@ -608,31 +679,34 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                         }))
                       }
                     />
-                    <span>مقارنة بالفترة المماثلة السابقة</span>
+                    <span>مقارنة مؤشرات الفترة بالفترة السابقة</span>
                   </label>
                 </div>
               </div>
 
-              {/* 3. Scope & Deep Filters */}
+              {/* 3. Scope & Filters */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
                 <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                   <Filter className="w-4 h-4 text-emerald-600" />
-                  <span>3. نطاق المباني، الأقسام الفنية، والحالات</span>
+                  <span>3. نطاق المباني والأقسام والحالات</span>
                 </h3>
 
-                {/* Buildings Multi-Select */}
                 {!scopedBuildingId && (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-slate-700">
-                        المباني المشمولة ({config.buildingIds.length === 0 ? 'جميع المباني - 34' : `${config.buildingIds.length} مبنى محدد`}):
+                        المباني المشمولة (
+                        {config.buildingIds.length === 0
+                          ? `جميع المباني — ${visibleBuildings.length}`
+                          : `${config.buildingIds.length} مبنى محدد`}
+                        ):
                       </span>
                       <button
                         type="button"
                         onClick={() => setConfig((prev) => ({ ...prev, buildingIds: [] }))}
                         className="text-[11px] font-bold text-blue-700 hover:underline"
                       >
-                        تحديد جميع المباني (الكل)
+                        تحديد جميع المباني
                       </button>
                     </div>
                     <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 rounded-xl border border-slate-200 bg-slate-50">
@@ -657,7 +731,6 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   </div>
                 )}
 
-                {/* Departments, Statuses, Tickets */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="space-y-1.5">
                     <span className="text-xs font-bold text-slate-700 block">
@@ -689,7 +762,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       {(
                         [
                           ['broken', 'معطل / خارج الخدمة'],
-                          ['needs_maintenance', 'يحتاج صيانة'],
+                          ['needs_maintenance', 'يحتاج صيانة أو نظافة'],
                           ['operational', 'سليم'],
                         ] as Array<[FixtureStatus, string]>
                       ).map(([st, lbl]) => (
@@ -711,7 +784,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
                   <div className="space-y-1.5">
                     <span className="text-xs font-bold text-slate-700 block">
-                      حالة تذكرة الصيانة (فارغ = الكل):
+                      مرحلة البلاغ (فارغ = الكل):
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {(
@@ -720,7 +793,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                           ['in_progress', 'جاري التنفيذ'],
                           ['pending_evaluation', 'بانتظار الرائد'],
                           ['reopened', 'معاد فتحه'],
-                          ['verified_closed', 'مغلق ومؤكد'],
+                          ['verified_closed', 'مغلق ومعتمد'],
                         ] as Array<[MaintenanceTicketStatus, string]>
                       ).map(([ts, lbl]) => (
                         <button
@@ -740,11 +813,10 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   </div>
                 </div>
 
-                {/* Sort & SLA Overdue threshold */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      ترتيب جدول المرافق والتفاصيل:
+                      ترتيب السجلات التفصيلية:
                     </label>
                     <select
                       value={config.sortBy}
@@ -764,7 +836,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      عتبة اعتبار البلاغ متأخراً (SLA بالأيام):
+                      المدة المستهدفة لمعالجة البلاغ (بالأيام):
                     </label>
                     <input
                       type="number"
@@ -783,12 +855,12 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 </div>
               </div>
 
-              {/* 4. Modular Sections & Photo / Output Customization */}
+              {/* 4. Modular Sections & Formal Metadata */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-bold text-slate-900">
-                      4. اختيار أقسام ومحتوى التقرير
+                      4. أقسام التقرير (كل قسم يبدأ في صفحة مستقلة)
                     </h3>
                     <div className="flex items-center gap-2 text-[11px] font-bold">
                       <button
@@ -828,18 +900,18 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
                   <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                     <Camera className="w-4 h-4 text-blue-600" />
-                    <span>5. التوثيق المصور والطباعة والخصوصية</span>
+                    <span>5. التوثيق المصور والهوية الرسمية والإخراج</span>
                   </h3>
 
                   <div className="space-y-1.5">
                     <span className="text-xs font-bold text-slate-700 block">
-                      نطاق تضمين الصور (كامل بدون أي اقتطاع):
+                      نطاق التوثيق المصور:
                     </span>
                     <div className="space-y-1.5">
                       {(
                         [
-                          ['all_before_after', 'جميع صور قبل وبعد الإصلاح كاملة (الكل)'],
-                          ['defects_only', 'جميع صور الأعطال الحالية فقط (الكل)'],
+                          ['all_before_after', 'توثيق كامل قبل وبعد المعالجة'],
+                          ['defects_only', 'صور الأعطال الحالية فقط'],
                           ['none', 'بدون صور (تقرير جداول ومؤشرات فقط)'],
                         ] as Array<[ReportPhotoMode, string]>
                       ).map(([mode, lbl]) => (
@@ -875,7 +947,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                        أعمدة شبكة الصور:
+                        توزيع شبكة الصور:
                       </label>
                       <select
                         value={config.photoColumns}
@@ -887,13 +959,13 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                         }
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
                       >
-                        <option value={2}>عمودان (صور كبيرة واضحة)</option>
-                        <option value={3}>3 أعمدة (صور مدمجة)</option>
+                        <option value={2}>عمودان (حجم واضح)</option>
+                        <option value={3}>3 أعمدة (عرض مدمج)</option>
                       </select>
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                        اتجاه صفحات الطباعة:
+                        اتجاه صفحات A4:
                       </label>
                       <select
                         value={config.printOrientation}
@@ -907,7 +979,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
                       >
                         <option value="portrait">عمودي (A4 Portrait)</option>
-                        <option value="landscape">أفقي للجداول العريضة (Landscape)</option>
+                        <option value="landscape">أفقي للجداول العريضة (A4 Landscape)</option>
                       </select>
                     </div>
                   </div>
@@ -928,12 +1000,12 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                     ) : (
                       <Eye className="w-4 h-4 text-slate-600" />
                     )}
-                    <span>إخفاء أسماء الفاحصين والفنيين (للتصدير الخارجي)</span>
+                    <span>إخفاء أسماء الفاحصين والفنيين (للتقارير الخارجية)</span>
                   </label>
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      عنوان التقرير المخصص:
+                      عنوان التقرير الرسمي:
                     </label>
                     <input
                       type="text"
@@ -947,7 +1019,22 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      ملاحظات / توجيهات إضافية من المشرف (اختياري):
+                      جهة الإعداد / اسم المُعِد (تظهر في الغلاف وجدول الاعتماد):
+                    </label>
+                    <input
+                      type="text"
+                      value={config.preparedBy || ''}
+                      onChange={(e) =>
+                        setConfig((prev) => ({ ...prev, preparedBy: e.target.value }))
+                      }
+                      placeholder="إدارة الإسكان الطلابي — وحدة المتابعة والجودة"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      توجيهات وملاحظات الإدارة (اختياري):
                     </label>
                     <textarea
                       rows={2}
@@ -955,7 +1042,7 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                       onChange={(e) =>
                         setConfig((prev) => ({ ...prev, customAdminNotes: e.target.value }))
                       }
-                      placeholder="تظهر هذه الملاحظة في ختام التقرير ضمن قسم الاعتماد..."
+                      placeholder="تظهر في صفحة التوصيات والاعتماد الرسمي..."
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
                     />
                   </div>
@@ -966,19 +1053,18 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                 <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-xs flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <div>
-                    <span className="font-bold block">تنبيه حجم التقرير المختار:</span>
+                    <span className="font-bold block">ملاحظة حول حجم التقرير المختار:</span>
                     <span>
-                      التقرير الحالي يشمل {report.detailItems.length} سجلاً و
-                      {report.photoEvidenceItems.length} مرفقاً مصوراً. المعاينة على الشاشة مقسّمة
-                      تلقائياً لحماية سرعة المتصفح، بينما الطباعة وملف HTML/CSV تصدر البيانات كاملة
-                      100% بدون اقتطاع. لتسريع الطباعة يمكنك تضييق الفترة الزمنية أو اختيار مبانٍ
-                      محددة.
+                      التقرير يشمل حالياً {report.detailItems.length} سجلاً و
+                      {report.photoEvidenceItems.length} مرفقاً مصوراً. المعاينة مقسّمة تلقائياً
+                      لحماية سرعة المتصفح، بينما التصدير (PDF / Word / HTML / Excel) يشمل جميع
+                      السجلات المختارة بالكامل.
                     </span>
                   </div>
                 </div>
               )}
 
-              <div className="flex justify-end pt-2">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -987,840 +1073,141 @@ export const OfficialReportModal: React.FC<OfficialReportModalProps> = ({
                     setNotesPage(1);
                     setStudioTab('preview');
                   }}
-                  className="px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition flex items-center gap-2"
+                  className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-sm transition flex items-center gap-2"
                 >
                   <FileText className="w-4 h-4" />
-                  <span>إنشاء ومعاينة التقرير ({report.detailItems.length} سجل)</span>
+                  <span>معاينة التقرير الرسمي (A4)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportPdfPrint}
+                  disabled={busy}
+                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition flex items-center gap-2"
+                >
+                  {busy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Printer className="w-4 h-4" />
+                  )}
+                  <span>تصدير PDF / طباعة رسمية مباشرة</span>
                 </button>
               </div>
             </div>
-          ) : (
-            /* ================= FULL PRINTABLE REPORT DOCUMENT ================= */
-            <div className="max-w-5xl mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 shadow-sm space-y-6 text-slate-800 print:max-w-none print:border-0 print:shadow-none print:p-0 print:rounded-none">
-              {/* 1. Header & Cover */}
-              {config.sections.coverAndHeader && (
-                <div className="border-b-2 border-slate-300 pb-5 flex flex-col sm:flex-row justify-between items-start gap-4 break-inside-avoid">
-                  <div className="flex items-center gap-4 text-right">
-                    <img
-                      src="./housing-logo.png"
-                      alt="شعار إدارة الإسكان الطلابي - جامعة الملك سعود"
-                      className="housing-brand-logo-modal"
-                      style={{ height: '48px', width: 'auto', maxWidth: '150px', objectFit: 'contain' }}
-                    />
-                    <div>
-                      <h1 className="text-lg sm:text-2xl font-bold text-slate-900">
-                        {config.customTitle}
-                      </h1>
-                      <p className="text-xs text-slate-600 mt-1 font-medium">
-                        جامعة الملك سعود • عمادة شؤون الطلاب • إدارة الإسكان الطلابي
-                      </p>
-                      <p className="text-xs text-blue-800 font-bold mt-1">
-                        الفترة المقاسة: {report.window.labelAr} ({report.window.rangeText}) •
-                        النطاق: {report.scopedBuildingIds.length} مبنى
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="text-left font-mono text-xs text-slate-500 shrink-0">
-                    <div>المرجع: {report.referenceCode}</div>
-                    <div>الإصدار: {formatEnDateTime(report.generatedAtIso)}</div>
-                    <div className="text-[11px] text-emerald-700 font-bold mt-1">
-                      تقرير شامل غير مقتطع
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* 2. Executive KPIs */}
-              {config.sections.executiveKpis && (
-                <div className="space-y-3 break-inside-avoid">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 bg-slate-100 px-3 py-2 rounded-xl border-r-4 border-r-blue-600">
-                    <AlertTriangle className="w-4 h-4 text-blue-700" />
-                    <span>الملخص التنفيذي ومؤشرات الأداء خلال الفترة</span>
-                  </h3>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-                      <span className="text-[11px] text-slate-500 block font-bold">
-                        المرافق المطابقة
-                      </span>
-                      <span className="text-2xl font-black text-slate-900 font-mono">
-                        {report.kpis.totalMatchedFixtures}
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-                      <span className="text-[11px] text-slate-500 block font-bold">
-                        نسبة السلامة للفترة
-                      </span>
-                      <span className="text-2xl font-black text-blue-700 font-mono">
-                        {report.kpis.overallHealthScore !== null
-                          ? `%${report.kpis.overallHealthScore}`
-                          : '-'}
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50">
-                      <span className="text-[11px] text-rose-800 block font-bold">
-                        معطل / خارج الخدمة
-                      </span>
-                      <span className="text-2xl font-black text-rose-700 font-mono">
-                        {report.kpis.brokenCount}
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-amber-200 bg-amber-50">
-                      <span className="text-[11px] text-amber-800 block font-bold">
-                        يحتاج صيانة / نظافة
-                      </span>
-                      <span className="text-2xl font-black text-amber-700 font-mono">
-                        {report.kpis.needsMaintenanceCount}
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-white">
-                      <span className="text-[11px] text-slate-500 block font-bold">
-                        الفحوصات المنجزة
-                      </span>
-                      <span className="text-xl font-black text-slate-900 font-mono">
-                        {report.kpis.periodInspectionsCount}
-                      </span>
-                      {report.kpis.previousDelta && (
-                        <span className="text-[10px] font-mono text-slate-500 block">
-                          مقابل السابقة: {report.kpis.previousDelta.inspectionsDelta >= 0 ? '+' : ''}
-                          {report.kpis.previousDelta.inspectionsDelta}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-white">
-                      <span className="text-[11px] text-slate-500 block font-bold">
-                        المسجل في ماكسمو
-                      </span>
-                      <span className="text-xl font-black text-indigo-700 font-mono">
-                        {report.kpis.periodMaximoRegisteredCount}
-                      </span>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50">
-                      <span className="text-[11px] text-emerald-800 block font-bold">
-                        المغلق من الصيانة
-                      </span>
-                      <span className="text-xl font-black text-emerald-700 font-mono">
-                        {report.kpis.periodMaintenanceClosedCount}
-                      </span>
-                      {report.kpis.previousDelta && (
-                        <span className="text-[10px] font-mono text-emerald-700 block">
-                          مقابل السابقة: {report.kpis.previousDelta.closedDelta >= 0 ? '+' : ''}
-                          {report.kpis.previousDelta.closedDelta}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="p-3.5 rounded-xl border border-slate-200 bg-white">
-                      <span className="text-[11px] text-slate-500 block font-bold">
-                        نسبة تغطية المسح العام
-                      </span>
-                      <span className="text-xl font-black text-slate-900 font-mono">
-                        %{report.kpis.scanCoveragePct}
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-500 block">
-                        {report.kpis.totalScannedFacilities} / {report.kpis.totalRequiredCampusFacilities}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* 3. All Buildings Table (Zero truncation) */}
-              {config.sections.buildingsPerformance && (
-                <div className="space-y-2.5">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 bg-slate-100 px-3 py-2 rounded-xl border-r-4 border-r-blue-600">
-                    <Building2 className="w-4 h-4 text-blue-700" />
-                    <span>
-                      أداء جميع المباني المشمولة ({report.buildingRows.length} مبنى — بدون اختصار)
-                    </span>
-                  </h3>
-                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
-                    <table className="w-full text-right text-xs">
-                      <thead className="bg-slate-100 text-slate-800 border-b border-slate-200 font-bold">
-                        <tr>
-                          <th className="p-2.5">المبنى</th>
-                          <th className="p-2.5">إنجاز المسح</th>
-                          <th className="p-2.5">السلامة</th>
-                          <th className="p-2.5">إجمالي الأعطال</th>
-                          <th className="p-2.5">معطل</th>
-                          <th className="p-2.5">يحتاج صيانة</th>
-                          <th className="p-2.5">فحوصات الفترة</th>
-                          <th className="p-2.5">المنجز</th>
-                          <th className="p-2.5">بانتظار الرائد</th>
-                          <th className="p-2.5">متأخر SLA</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {report.buildingRows.map((b) => (
-                          <tr key={b.buildingId} className="hover:bg-slate-50">
-                            <td className="p-2.5 font-bold text-slate-900">
-                              {b.nameAr} ({b.buildingId})
-                            </td>
-                            <td className="p-2.5 font-mono">
-                              %{b.scanPct}{' '}
-                              <span className="text-[10px] text-slate-500">
-                                ({b.scannedFacilities}/{b.requiredFacilities})
-                              </span>
-                            </td>
-                            <td
-                              className={`p-2.5 font-mono font-bold ${
-                                b.healthScore === null
-                                  ? 'text-slate-400'
-                                  : b.healthScore >= 80
-                                  ? 'text-emerald-700'
-                                  : b.healthScore >= 50
-                                  ? 'text-amber-700'
-                                  : 'text-rose-700'
-                              }`}
-                            >
-                              {b.healthScore !== null ? `%${b.healthScore}` : 'غير مفحوص'}
-                            </td>
-                            <td className="p-2.5 font-mono font-bold text-slate-900">
-                              {b.activeIssues}
-                            </td>
-                            <td className="p-2.5 font-mono font-bold text-rose-600">
-                              {b.brokenCount}
-                            </td>
-                            <td className="p-2.5 font-mono font-bold text-amber-600">
-                              {b.needsMaintenanceCount}
-                            </td>
-                            <td className="p-2.5 font-mono">{b.periodInspections}</td>
-                            <td className="p-2.5 font-mono text-emerald-700 font-bold">
-                              {b.periodClosed}
-                            </td>
-                            <td className="p-2.5 font-mono text-purple-700 font-bold">
-                              {b.pendingApproval}
-                            </td>
-                            <td className="p-2.5 font-mono text-rose-700 font-bold">
-                              {b.overdueCount}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  {!isPrintExpanding && totalDetailsPages > 1 && (
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
-                      <span>
-                        عرض {(safeDetailsPage - 1) * DETAILS_PAGE_SIZE + 1} -{' '}
-                        {Math.min(safeDetailsPage * DETAILS_PAGE_SIZE, report.detailItems.length)}{' '}
-                        من أصل {report.detailItems.length} (الطباعة والتصدير تشمل الكل 100%)
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={safeDetailsPage <= 1}
-                          onClick={() => setDetailsPage((p) => Math.max(1, p - 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          السابق
-                        </button>
-                        <span className="font-mono font-bold px-2">
-                          {safeDetailsPage} / {totalDetailsPages}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={safeDetailsPage >= totalDetailsPages}
-                          onClick={() => setDetailsPage((p) => Math.min(totalDetailsPages, p + 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          التالي
-                        </button>
-                      </div>
-                    </div>
+          </div>
+        ) : (
+          /* ================= ISOLATED WYSIWYG A4 PREVIEW ================= */
+          <div className="flex-1 flex flex-col overflow-hidden bg-slate-200">
+            {/* Preview Controls Strip */}
+            <div className="px-4 py-2 bg-white border-b border-slate-300 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-slate-600">
+                <span className="font-bold text-slate-900">
+                  معاينة مطابقة تماماً لصفحات الطباعة (A4)
+                </span>
+                {config.sections.photographicEvidence &&
+                  config.photoMode !== 'none' &&
+                  missingPhotoCount > 0 &&
+                  !isLoadingMedia && (
+                    <button
+                      type="button"
+                      onClick={() => loadAllMissingPhotos()}
+                      className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold flex items-center gap-1.5"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>تحميل صور التقرير للمعاينة ({missingPhotoCount})</span>
+                    </button>
                   )}
-                </div>
-              )}
+              </div>
 
-              {/* 4. Defects & Departments Breakdown */}
-              {config.sections.defectsAnalytics && (
-                <div className="space-y-4">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 bg-slate-100 px-3 py-2 rounded-xl border-r-4 border-r-blue-600">
-                    <Wrench className="w-4 h-4 text-blue-700" />
-                    <span>تحليل الأعطال حسب القسم الفني ونوع المرفق والعيوب الأكثر تكراراً</span>
-                  </h3>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="border border-slate-200 rounded-xl overflow-hidden break-inside-avoid">
-                      <div className="bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 border-b border-slate-200">
-                        توزيع الأعطال حسب الأقسام الفنية
-                      </div>
-                      <table className="w-full text-right text-xs">
-                        <thead className="bg-slate-100 text-slate-700 font-bold">
-                          <tr>
-                            <th className="p-2">القسم</th>
-                            <th className="p-2">الإجمالي</th>
-                            <th className="p-2">معطل</th>
-                            <th className="p-2">مفتوح</th>
-                            <th className="p-2">النسبة</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100">
-                          {report.departmentBreakdown.length === 0 ? (
-                            <tr>
-                              <td colSpan={5} className="p-3 text-center text-slate-400">
-                                لا توجد أعطال ضمن النطاق المحدد
-                              </td>
-                            </tr>
-                          ) : (
-                            report.departmentBreakdown.map((d) => (
-                              <tr key={d.department}>
-                                <td className="p-2 font-bold text-slate-900">{d.nameAr}</td>
-                                <td className="p-2 font-mono">{d.totalCount}</td>
-                                <td className="p-2 font-mono text-rose-600">{d.brokenCount}</td>
-                                <td className="p-2 font-mono text-amber-700">
-                                  {d.openTicketsCount}
-                                </td>
-                                <td className="p-2 font-mono font-bold">%{d.sharePct}</td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="border border-slate-200 rounded-xl overflow-hidden break-inside-avoid">
-                      <div className="bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 border-b border-slate-200">
-                        الأعطال والتكرارات المرصودة ({report.topDefects.length})
-                      </div>
-                      <div className="max-h-64 overflow-y-auto print:max-h-none print:overflow-visible divide-y divide-slate-100 text-xs">
-                        {report.topDefects.length === 0 ? (
-                          <div className="p-3 text-center text-slate-400">
-                            لا توجد أعطال مسجلة
-                          </div>
-                        ) : (
-                          report.topDefects.map((def) => (
-                            <div
-                              key={def.defectId}
-                              className="p-2.5 flex items-center justify-between gap-2"
-                            >
-                              <div>
-                                <div className="font-bold text-slate-900">{def.labelAr}</div>
-                                <div className="text-[10px] text-slate-500">
-                                  {def.departmentAr}
-                                </div>
-                              </div>
-                              <div className="font-mono font-bold text-slate-800 shrink-0">
-                                {def.count} (%{def.sharePct})
-                              </div>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* 5. Maintenance & Maximo SLA */}
-              {config.sections.maintenanceSla && (
-                <div className="space-y-3">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 bg-slate-100 px-3 py-2 rounded-xl border-r-4 border-r-indigo-600">
-                    <Clock className="w-4 h-4 text-indigo-700" />
-                    <span>قياس كفاءة الصيانة وماكسمو واتفاقية مستوى الخدمة (SLA)</span>
-                  </h3>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center break-inside-avoid">
-                    <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
-                      <span className="text-[11px] text-slate-500 block font-bold">
-                        متوسط التسجيل بماكسمو
-                      </span>
-                      <span className="text-lg font-black font-mono text-slate-900">
-                        {report.slaSummary.avgTimeToMaximoHours !== null
-                          ? `${report.slaSummary.avgTimeToMaximoHours} ساعة`
-                          : 'غير متوفر'}
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
-                      <span className="text-[11px] text-slate-500 block font-bold">
-                        متوسط زمن إغلاق الصيانة
-                      </span>
-                      <span className="text-lg font-black font-mono text-emerald-700">
-                        {report.slaSummary.avgTimeToClosureHours !== null
-                          ? `${report.slaSummary.avgTimeToClosureHours} ساعة`
-                          : 'غير متوفر'}
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
-                      <span className="text-[11px] text-slate-500 block font-bold">
-                        متوسط تقييم الخدمة
-                      </span>
-                      <span className="text-lg font-black font-mono text-blue-700">
-                        {report.slaSummary.avgServiceRating !== null
-                          ? `${report.slaSummary.avgServiceRating} / 5`
-                          : 'غير متوفر'}
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-xl border border-rose-200 bg-rose-50">
-                      <span className="text-[11px] text-rose-800 block font-bold">
-                        المتأخرة (&ge; {report.slaSummary.overdueThresholdDays} أيام)
-                      </span>
-                      <span className="text-lg font-black font-mono text-rose-700">
-                        {report.slaSummary.overdueItems.length}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* 6. Leaders Compliance Performance */}
-              {config.sections.leadersPerformance && (
-                <div className="space-y-2.5">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 bg-slate-100 px-3 py-2 rounded-xl border-r-4 border-r-blue-600">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                    <span>
-                      التزام وأداء رواد المباني ({report.leaderRows.length} مبنى)
+              <div className="flex flex-wrap items-center gap-3">
+                {config.sections.fullDetailsTable && totalDetailsPages > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500">صفحة السجلات:</span>
+                    <button
+                      type="button"
+                      disabled={safeDetailsPage <= 1}
+                      onClick={() => setDetailsPage((p) => Math.max(1, p - 1))}
+                      className="px-2 py-0.5 rounded border border-slate-300 bg-slate-50 font-bold disabled:opacity-40"
+                    >
+                      السابق
+                    </button>
+                    <span className="font-mono font-bold text-[11px]">
+                      {safeDetailsPage}/{totalDetailsPages}
                     </span>
-                  </h3>
-                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
-                    <table className="w-full text-right text-xs">
-                      <thead className="bg-slate-100 text-slate-800 border-b border-slate-200 font-bold">
-                        <tr>
-                          <th className="p-2.5">المبنى</th>
-                          <th className="p-2.5">رائد المبنى</th>
-                          <th className="p-2.5">تغطية المسح</th>
-                          <th className="p-2.5">فحوصات الفترة</th>
-                          <th className="p-2.5">اعتمادات الإغلاق</th>
-                          <th className="p-2.5">بانتظار الاعتماد</th>
-                          <th className="p-2.5">جودة التوثيق المصور</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {report.leaderRows.map((l) => (
-                          <tr key={l.buildingId} className="hover:bg-slate-50">
-                            <td className="p-2.5 font-bold text-slate-900">
-                              {l.buildingNameAr} ({l.buildingId})
-                            </td>
-                            <td className="p-2.5 text-slate-700">{l.leaderName}</td>
-                            <td className="p-2.5 font-mono font-bold">%{l.scanPct}</td>
-                            <td className="p-2.5 font-mono">{l.periodInspections}</td>
-                            <td className="p-2.5 font-mono text-emerald-700">
-                              {l.periodVerifiedClosures}
-                            </td>
-                            <td className="p-2.5 font-mono text-purple-700">
-                              {l.pendingApprovalCount}
-                            </td>
-                            <td className="p-2.5 font-mono font-bold">
-                              %{l.photoDocumentationPct}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <button
+                      type="button"
+                      disabled={safeDetailsPage >= totalDetailsPages}
+                      onClick={() => setDetailsPage((p) => Math.min(totalDetailsPages, p + 1))}
+                      className="px-2 py-0.5 rounded border border-slate-300 bg-slate-50 font-bold disabled:opacity-40"
+                    >
+                      التالي
+                    </button>
                   </div>
-                  {!isPrintExpanding && totalDetailsPages > 1 && (
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
-                      <span>
-                        عرض {(safeDetailsPage - 1) * DETAILS_PAGE_SIZE + 1} -{' '}
-                        {Math.min(safeDetailsPage * DETAILS_PAGE_SIZE, report.detailItems.length)}{' '}
-                        من أصل {report.detailItems.length} (الطباعة والتصدير تشمل الكل 100%)
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={safeDetailsPage <= 1}
-                          onClick={() => setDetailsPage((p) => Math.max(1, p - 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          السابق
-                        </button>
-                        <span className="font-mono font-bold px-2">
-                          {safeDetailsPage} / {totalDetailsPages}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={safeDetailsPage >= totalDetailsPages}
-                          onClick={() => setDetailsPage((p) => Math.min(totalDetailsPages, p + 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          التالي
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+                )}
 
-              {/* 7. Full Details Table (ALL matching items - ZERO truncation) */}
-              {config.sections.fullDetailsTable && (
-                <div className="space-y-2.5">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 bg-slate-100 px-3 py-2 rounded-xl border-r-4 border-r-blue-600">
-                    <FileText className="w-4 h-4 text-blue-700" />
-                    <span>
-                      الجدول التفصيلي الكامل لجميع المرافق والبلاغات ({report.detailItems.length}{' '}
-                      سجلاً — بدون اقتطاع)
-                    </span>
-                  </h3>
-                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
-                    <table className="w-full text-right text-[11px]">
-                      <thead className="bg-slate-100 text-slate-800 border-b border-slate-200 font-bold">
-                        <tr>
-                          <th className="p-2">المعرف الفريد</th>
-                          <th className="p-2">الموقع</th>
-                          <th className="p-2">المرفق</th>
-                          <th className="p-2">الحالة</th>
-                          <th className="p-2">الأعطال</th>
-                          <th className="p-2">القسم</th>
-                          <th className="p-2">التذكرة وماكسمو</th>
-                          <th className="p-2">التاريخ / العمر</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {visibleDetailItems.length === 0 ? (
-                          <tr>
-                            <td colSpan={8} className="p-4 text-center text-slate-400">
-                              لا توجد سجلات مطابقة للفلاتر والفترة المحددة
-                            </td>
-                          </tr>
-                        ) : (
-                          visibleDetailItems.map((item) => (
-                            <tr key={item.id} className="hover:bg-slate-50">
-                              <td className="p-2 font-mono font-bold text-blue-700 break-all">
-                                {item.id}
-                              </td>
-                              <td className="p-2">
-                                {item.buildingId} • {item.zoneNameAr} • د{item.floor}
-                              </td>
-                              <td className="p-2 font-bold text-slate-900">{item.fixtureNameAr}</td>
-                              <td className="p-2">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
-                                    item.status === 'broken'
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : item.status === 'needs_maintenance'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-emerald-100 text-emerald-800'
-                                  }`}
-                                >
-                                  {item.statusLabelAr}
-                                </span>
-                              </td>
-                              <td className="p-2 text-slate-700">
-                                {item.defectLabelsAr.join('، ') || '-'}
-                              </td>
-                              <td className="p-2">{item.departmentNameAr}</td>
-                              <td className="p-2">
-                                <div>{item.ticketStatusLabelAr}</div>
-                                {item.maximoNumber && (
-                                  <div className="font-mono text-[10px] text-indigo-700 font-bold">
-                                    #{item.maximoNumber}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="p-2 font-mono text-[10px] text-slate-600">
-                                <div>{formatEnDate(item.updatedAt)}</div>
-                                {item.status !== 'operational' && (
-                                  <div>عمر: {item.ageDays} يوم</div>
-                                )}
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                  {!isPrintExpanding && totalDetailsPages > 1 && (
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
-                      <span>
-                        عرض {(safeDetailsPage - 1) * DETAILS_PAGE_SIZE + 1} -{' '}
-                        {Math.min(safeDetailsPage * DETAILS_PAGE_SIZE, report.detailItems.length)}{' '}
-                        من أصل {report.detailItems.length} (الطباعة والتصدير تشمل الكل 100%)
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={safeDetailsPage <= 1}
-                          onClick={() => setDetailsPage((p) => Math.max(1, p - 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          السابق
-                        </button>
-                        <span className="font-mono font-bold px-2">
-                          {safeDetailsPage} / {totalDetailsPages}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={safeDetailsPage >= totalDetailsPages}
-                          onClick={() => setDetailsPage((p) => Math.min(totalDetailsPages, p + 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          التالي
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 8. Full Photographic Evidence Section (Zero Truncation) */}
-              {config.sections.photographicEvidence && config.photoMode !== 'none' && (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100 px-3 py-2 rounded-xl border-r-4 border-r-blue-600">
-                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                      <Camera className="w-4 h-4 text-blue-700" />
-                      <span>
-                        ملحق التوثيق المصور الكامل ({report.photoEvidenceItems.length} مرفقاً —
-                        بدون أي اقتطاع أو عينة)
-                      </span>
-                    </h3>
-                    {missingPhotoCount > 0 && !isLoadingMedia && (
+                {config.sections.photographicEvidence &&
+                  config.photoMode !== 'none' &&
+                  totalPhotosPages > 1 && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-slate-500">صفحة الصور:</span>
                       <button
                         type="button"
-                        onClick={() => loadAllMissingPhotos()}
-                        className="px-3 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-bold print:hidden"
+                        disabled={safePhotosPage <= 1}
+                        onClick={() => setPhotosPage((p) => Math.max(1, p - 1))}
+                        className="px-2 py-0.5 rounded border border-slate-300 bg-slate-50 font-bold disabled:opacity-40"
                       >
-                        تحميل الصور المتبقية ({missingPhotoCount})
+                        السابق
                       </button>
-                    )}
-                  </div>
-
-                  {report.photoEvidenceItems.length === 0 ? (
-                    <div className="p-5 rounded-xl border border-slate-200 bg-slate-50 text-center text-xs text-slate-500">
-                      لا توجد مرافق مصورة ضمن المعايير والفترة المختارة.
-                    </div>
-                  ) : (
-                    <div
-                      className={`grid grid-cols-1 ${
-                        config.photoColumns === 3 ? 'md:grid-cols-3' : 'md:grid-cols-2'
-                      } gap-3`}
-                    >
-                      {visiblePhotoItems.map((item) => {
-                        const photos = extractVaultPhotosForReport(
-                          item,
-                          mediaMap[item.id],
-                          config.photoMode
-                        );
-                        return (
-                          <div
-                            key={item.id}
-                            className="border border-slate-300 rounded-xl p-3 bg-white flex flex-col gap-2 break-inside-avoid"
-                          >
-                            {photos.length > 0 ? (
-                              <div
-                                className={`grid ${
-                                  photos.length > 1 ? 'grid-cols-2' : 'grid-cols-1'
-                                } gap-2`}
-                              >
-                                {photos.map((ph, idx) => (
-                                  <div
-                                    key={`${item.id}-${idx}`}
-                                    onClick={() => openPhotoLightbox(item, idx)}
-                                    className="group relative rounded-lg overflow-hidden border border-slate-200 bg-slate-50 cursor-pointer"
-                                  >
-                                    <img
-                                      src={ph.url}
-                                      alt={`${item.id}-${ph.label}`}
-                                      className="w-full h-40 object-cover"
-                                    />
-                                    <div className="px-2 py-1 bg-slate-100 text-[10px] font-bold text-slate-800 text-center">
-                                      {ph.label}
-                                    </div>
-                                    <span className="absolute top-1.5 right-1.5 bg-black/60 text-white p-1 rounded print:hidden">
-                                      <Maximize2 className="w-3 h-3" />
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="h-28 rounded-lg bg-slate-50 border border-dashed border-slate-300 flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
-                                <ImageIcon className="w-4 h-4" />
-                                <span>
-                                  {isLoadingMedia
-                                    ? 'جاري تحميل الصور...'
-                                    : 'لا توجد صورة محملة لهذا المرفق'}
-                                </span>
-                              </div>
-                            )}
-
-                            <div className="border-t border-slate-100 pt-2 space-y-0.5 text-[11px]">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-mono font-bold text-blue-700 break-all">
-                                  {item.id}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
-                                    item.status === 'broken'
-                                      ? 'bg-rose-100 text-rose-800'
-                                      : item.status === 'needs_maintenance'
-                                      ? 'bg-amber-100 text-amber-800'
-                                      : 'bg-emerald-100 text-emerald-800'
-                                  }`}
-                                >
-                                  {item.statusLabelAr}
-                                </span>
-                              </div>
-                              <div className="font-bold text-slate-900">
-                                {item.buildingId} • {item.zoneNameAr} • دور {item.floor} —{' '}
-                                {item.fixtureNameAr}
-                              </div>
-                              <div className="text-slate-600">
-                                {item.defectLabelsAr.join('، ') || 'بدون عطل'}
-                                {item.maximoNumber ? ` • ماكسمو #${item.maximoNumber}` : ''}
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {!isPrintExpanding && totalPhotosPages > 1 && (
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
-                      <span>
-                        معاينة صور {(safePhotosPage - 1) * PHOTOS_PAGE_SIZE + 1} -{' '}
-                        {Math.min(
-                          safePhotosPage * PHOTOS_PAGE_SIZE,
-                          report.photoEvidenceItems.length
-                        )}{' '}
-                        من أصل {report.photoEvidenceItems.length} (الطباعة وملف HTML تشمل جميع الصور)
+                      <span className="font-mono font-bold text-[11px]">
+                        {safePhotosPage}/{totalPhotosPages}
                       </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={safePhotosPage <= 1}
-                          onClick={() => setPhotosPage((p) => Math.max(1, p - 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          السابق
-                        </button>
-                        <span className="font-mono font-bold px-2">
-                          {safePhotosPage} / {totalPhotosPages}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={safePhotosPage >= totalPhotosPages}
-                          onClick={() => setPhotosPage((p) => Math.min(totalPhotosPages, p + 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          التالي
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 9. Field Notes Log */}
-              {config.sections.fieldNotesLog && report.fieldNotes.length > 0 && (
-                <div className="space-y-2.5">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 bg-slate-100 px-3 py-2 rounded-xl border-r-4 border-r-blue-600">
-                    <FileText className="w-4 h-4 text-slate-700" />
-                    <span>سجل الملاحظات الميدانية وأسباب الرفض ({report.fieldNotes.length})</span>
-                  </h3>
-                  <div className="space-y-2">
-                    {visibleFieldNotes.map((n, idx) => (
-                      <div
-                        key={`${n.fixtureId}-${idx}`}
-                        className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs break-inside-avoid"
+                      <button
+                        type="button"
+                        disabled={safePhotosPage >= totalPhotosPages}
+                        onClick={() => setPhotosPage((p) => Math.min(totalPhotosPages, p + 1))}
+                        className="px-2 py-0.5 rounded border border-slate-300 bg-slate-50 font-bold disabled:opacity-40"
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                          <span className="font-bold text-slate-900">
-                            {n.kindAr} —{' '}
-                            <span className="font-mono text-blue-700">{n.fixtureId}</span> (
-                            {n.locationAr})
-                          </span>
-                          <span className="font-mono text-[10px] text-slate-500">
-                            {formatEnDateTime(n.timestamp)}
-                          </span>
-                        </div>
-                        <p className="text-slate-700 whitespace-pre-wrap">{n.text}</p>
-                      </div>
-                    ))}
-                  </div>
-                  {!isPrintExpanding && totalNotesPages > 1 && (
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-600 pt-1 print:hidden">
-                      <span>
-                        عرض {(safeNotesPage - 1) * NOTES_PAGE_SIZE + 1} -{' '}
-                        {Math.min(safeNotesPage * NOTES_PAGE_SIZE, report.fieldNotes.length)} من أصل{' '}
-                        {report.fieldNotes.length}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={safeNotesPage <= 1}
-                          onClick={() => setNotesPage((p) => Math.max(1, p - 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          السابق
-                        </button>
-                        <span className="font-mono font-bold px-2">
-                          {safeNotesPage} / {totalNotesPages}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={safeNotesPage >= totalNotesPages}
-                          onClick={() => setNotesPage((p) => Math.min(totalNotesPages, p + 1))}
-                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-bold disabled:opacity-40"
-                        >
-                          التالي
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 10. Recommendations & Signoff */}
-              {config.sections.recommendationsAndSignoff && (
-                <div className="border-t-2 border-slate-300 pt-5 space-y-4 break-inside-avoid">
-                  <h4 className="text-sm font-bold text-slate-900">
-                    التوصيات المعتمدة المبنية على بيانات الفترة:
-                  </h4>
-                  <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-700 leading-relaxed">
-                    {report.recommendations.map((rec, i) => (
-                      <li key={i}>{rec}</li>
-                    ))}
-                  </ol>
-
-                  {config.customAdminNotes.trim() && (
-                    <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/50 text-xs text-slate-800">
-                      <span className="font-bold text-blue-900 block mb-1">
-                        ملاحظات وتوجيهات المشرف العام:
-                      </span>
-                      <p className="whitespace-pre-wrap">{config.customAdminNotes.trim()}</p>
+                        التالي
+                      </button>
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-8 pt-6 border-t border-slate-200 text-center text-xs text-slate-600">
-                    <div>
-                      <span className="block font-bold text-slate-900">
-                        ممثلو رواد المباني السكنية والجودة
-                      </span>
-                      <span className="block text-[11px] mt-1 text-slate-400">
-                        التوثيق الميداني المعتمد
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block font-bold text-slate-900">
-                        إدارة الإسكان الطلابي والصيانة والتشغيل
-                      </span>
-                      <span className="block text-[11px] mt-1 text-slate-400">
-                        للاطلاع والمعالجة والمتابعة
-                      </span>
-                    </div>
+                {config.sections.fieldNotesLog && totalNotesPages > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500">الملاحظات:</span>
+                    <button
+                      type="button"
+                      disabled={safeNotesPage <= 1}
+                      onClick={() => setNotesPage((p) => Math.max(1, p - 1))}
+                      className="px-2 py-0.5 rounded border border-slate-300 bg-slate-50 font-bold disabled:opacity-40"
+                    >
+                      السابق
+                    </button>
+                    <span className="font-mono font-bold text-[11px]">
+                      {safeNotesPage}/{totalNotesPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeNotesPage >= totalNotesPages}
+                      onClick={() => setNotesPage((p) => Math.min(totalNotesPages, p + 1))}
+                      className="px-2 py-0.5 rounded border border-slate-300 bg-slate-50 font-bold disabled:opacity-40"
+                    >
+                      التالي
+                    </button>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          )}
-        </div>
-      </div>
 
-      {previewGallery && (
-        <ImageViewerModal
-          src={previewGallery.items[previewGallery.initialIndex]?.url || null}
-          items={previewGallery.items}
-          initialIndex={previewGallery.initialIndex}
-          title={previewGallery.title}
-          onClose={() => setPreviewGallery(null)}
-        />
-      )}
+            {/* Isolated A4 WYSIWYG Preview Frame */}
+            <iframe
+              title="معاينة التقرير الرسمي A4"
+              srcDoc={previewDocumentHtml}
+              className="w-full flex-1 border-0 bg-slate-200"
+              style={{ minHeight: '65vh' }}
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 };

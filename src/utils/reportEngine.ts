@@ -30,6 +30,10 @@ import {
 } from './facilityResolver.ts';
 import { calculateWingHealth } from './healthScore.ts';
 import { sanitizeCsvCell, sanitizeSafeMediaDataUrl } from './urlSanitizer.ts';
+import {
+  buildInstitutionalReportDocument,
+  formatArabicDays,
+} from './reportDocumentBuilder.ts';
 
 export type ReportPeriodPreset =
   | 'today'
@@ -69,6 +73,7 @@ export interface ReportSectionsConfig {
 export interface ReportConfig {
   presetId: ReportPresetId;
   customTitle: string;
+  preparedBy?: string;
   periodPreset: ReportPeriodPreset;
   customStartDate: string; // YYYY-MM-DD
   customEndDate: string; // YYYY-MM-DD
@@ -293,8 +298,8 @@ export const REPORT_PRESETS: Record<
   }
 > = {
   executive: {
-    nameAr: 'تقرير تنفيذي سريع (موصى به)',
-    descAr: 'ملخص الأرقام والمؤشرات وأداء المباني والأعطال المتكررة والتوصيات — خفيف وسريع',
+    nameAr: 'تقرير تنفيذي موجز',
+    descAr: 'ملخص الأرقام والمؤشرات وجاهزية المباني والأعطال المتكررة والتوصيات الإدارية',
     photoMode: 'none',
     sections: {
       coverAndHeader: true,
@@ -310,8 +315,8 @@ export const REPORT_PRESETS: Record<
     },
   },
   full_operational: {
-    nameAr: 'تقرير تشغيلي شامل (كامل بدون اختصار)',
-    descAr: 'جميع المباني، كافة المرافق والأعطال، مؤشرات الصيانة والرواد، مع كامل التوثيق المصور',
+    nameAr: 'تقرير تشغيلي تفصيلي شامل',
+    descAr: 'جميع المباني، السجل التفصيلي للبلاغات، مؤشرات الصيانة والرواد، والتوثيق المصور',
     photoMode: 'all_before_after',
     sections: {
       coverAndHeader: true,
@@ -327,8 +332,8 @@ export const REPORT_PRESETS: Record<
     },
   },
   maintenance_sla: {
-    nameAr: 'تقرير الصيانة وماكسمو (SLA)',
-    descAr: 'تحليل أقسام الصيانة وأرقام ماكسمو ومتوسط زمن الإغلاق والمتأخرات مع التفاصيل',
+    nameAr: 'تقرير الصيانة وماكسمو',
+    descAr: 'تحليل الأقسام الفنية وأرقام ماكسمو ومتوسط زمن الإغلاق والبلاغات المتأخرة',
     photoMode: 'defects_only',
     sections: {
       coverAndHeader: true,
@@ -344,8 +349,8 @@ export const REPORT_PRESETS: Record<
     },
   },
   photo_evidence: {
-    nameAr: 'تقرير التوثيق المصور الكامل',
-    descAr: 'سرد شامل لجميع المرافق المصورة (قبل وبعد الإصلاح) بدون أي عينة أو اقتطاع',
+    nameAr: 'تقرير التوثيق الميداني المصور',
+    descAr: 'توثيق مصور ومنظم حسب المبنى للمرافق المتأثرة (قبل وبعد المعالجة)',
     photoMode: 'all_before_after',
     sections: {
       coverAndHeader: true,
@@ -377,8 +382,9 @@ export function createDefaultReportConfig(scopedBuildingId?: string): ReportConf
   return {
     presetId: 'executive',
     customTitle: scopedBuildingId
-      ? `التقرير التنفيذي لمرافق مبنى ${scopedBuildingId}`
-      : 'التقرير التنفيذي لأداء ومتابعة صيانة مرافق الإسكان الطلابي',
+      ? `تقرير الأداء والمتابعة الميدانية لمرافق مبنى ${scopedBuildingId}`
+      : 'تقرير الأداء والمتابعة الميدانية لمرافق الإسكان الطلابي',
+    preparedBy: 'إدارة الإسكان الطلابي — وحدة المتابعة والجودة',
     periodPreset: 'last_7_days',
     customStartDate: startStr,
     customEndDate: endStr,
@@ -1234,7 +1240,9 @@ export function buildComprehensiveReport(input: {
   }
   if (overdueItems.length > 0) {
     recommendations.push(
-      `يوجد ${overdueItems.length} بلاغاً مفتوحاً تجاوز ${config.slaOverdueDays} أيام دون إغلاق، ويلزم رفع أولويتها ومتابعتها عبر ماكسمو.`
+      `رصد ${overdueItems.length} بلاغاً مفتوحاً تجاوز المدة المستهدفة (${formatArabicDays(
+        config.slaOverdueDays
+      )})، ويلزم رفع أولويتها ومتابعة إغلاقها عبر نظام ماكسمو.`
     );
   }
   if (pendingLeaderApprovalCount > 0) {
@@ -1380,16 +1388,6 @@ export function buildReportCsv(report: ComprehensiveReportData): string {
   return `\uFEFF${lines.join('\r\n')}`;
 }
 
-function escapeHtml(value: unknown): string {
-  const str = value == null ? '' : String(value);
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 export function extractVaultPhotosForReport(
   item: ReportDetailItem,
   vault?: FacilityMediaVaultDoc,
@@ -1410,23 +1408,23 @@ export function extractVaultPhotosForReport(
       if (m.type === 'image') {
         pushUnique(
           m.url,
-          vault.media!.length > 1 ? `صورة العطل (#${idx + 1})` : 'صورة العطل قبل الإصلاح'
+          vault.media!.length > 1 ? `صورة العطل (${idx + 1})` : 'صورة العطل قبل المعالجة'
         );
       }
     });
   } else {
-    pushUnique(vault?.photoBase64 || item.evaluation.photoBase64, 'صورة العطل قبل الإصلاح');
+    pushUnique(vault?.photoBase64 || item.evaluation.photoBase64, 'صورة العطل قبل المعالجة');
   }
 
   if (photoMode === 'all_before_after') {
     pushUnique(
       vault?.closurePhotoBase64 || item.evaluation.maintenanceTicket?.closurePhotoBase64,
-      'صورة الإغلاق بعد الإصلاح'
+      'صورة التوثيق بعد المعالجة'
     );
     pushUnique(
       vault?.lastRejectionPhotoBase64 ||
         item.evaluation.maintenanceTicket?.lastRejectionPhotoBase64,
-      'صورة إعادة الفتح / الرفض'
+      'صورة إعادة الفتح للمراجعة'
     );
   }
 
@@ -1436,260 +1434,11 @@ export function extractVaultPhotosForReport(
 export function buildStandaloneHtmlReport(
   report: ComprehensiveReportData,
   config: ReportConfig,
-  mediaMap: Record<string, FacilityMediaVaultDoc>
+  mediaMap: Record<string, FacilityMediaVaultDoc>,
+  logoDataUrl?: string
 ): string {
-  const { sections } = config;
-  const parts: string[] = [];
-
-  parts.push(`<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-<meta charset="UTF-8" />
-<title>${escapeHtml(config.customTitle)}</title>
-<style>
-  @page { size: A4 ${config.printOrientation}; margin: 12mm; }
-  body { font-family: Tahoma, Arial, sans-serif; color: #0f172a; background: #fff; margin: 0; padding: 20px; line-height: 1.5; }
-  .doc { max-width: 1120px; margin: 0 auto; }
-  .header { border-bottom: 2px solid #cbd5e1; padding-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-  .title { font-size: 20px; font-weight: bold; margin: 0; }
-  .subtitle { font-size: 12px; color: #475569; margin-top: 4px; }
-  .meta { font-size: 11px; color: #475569; text-align: left; font-family: monospace; }
-  .section { margin-top: 22px; break-inside: avoid-page; }
-  .section h2 { font-size: 14px; background: #f1f5f9; padding: 8px 12px; border-right: 4px solid #1e40af; border-radius: 6px; margin: 0 0 10px 0; }
-  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-  .kpi { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px; background: #f8fafc; text-align: center; }
-  .kpi .val { font-size: 20px; font-weight: bold; font-family: monospace; margin-top: 4px; }
-  .kpi .lbl { font-size: 11px; color: #475569; }
-  table { width: 100%; border-collapse: collapse; font-size: 11px; }
-  thead { display: table-header-group; }
-  th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: right; vertical-align: top; }
-  th { background: #f1f5f9; font-weight: bold; }
-  tr { break-inside: avoid; }
-  .photos-grid { display: grid; grid-template-columns: repeat(${config.photoColumns}, minmax(0, 1fr)); gap: 12px; }
-  .photo-card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px; break-inside: avoid; background: #fff; }
-  .photo-imgs { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 6px; margin-bottom: 8px; }
-  .photo-imgs img { width: 100%; max-height: 190px; object-fit: cover; border-radius: 6px; border: 1px solid #e2e8f0; }
-  .img-cap { font-size: 10px; color: #334155; text-align: center; margin-top: 2px; font-weight: bold; }
-  .note { border: 1px solid #e2e8f0; padding: 10px; border-radius: 8px; margin-bottom: 8px; font-size: 11px; background: #f8fafc; break-inside: avoid; }
-  .sign { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-top: 28px; padding-top: 16px; border-top: 2px solid #cbd5e1; text-align: center; font-size: 12px; }
-</style>
-</head>
-<body>
-<div class="doc">`);
-
-  if (sections.coverAndHeader) {
-    parts.push(`<div class="header">
-      <div>
-        <h1 class="title">${escapeHtml(config.customTitle)}</h1>
-        <div class="subtitle">جامعة الملك سعود • عمادة شؤون الطلاب • إدارة الإسكان الطلابي</div>
-        <div class="subtitle">الفترة المشمولة: ${escapeHtml(report.window.labelAr)} (${escapeHtml(
-      report.window.rangeText
-    )}) • عدد المباني: ${report.scopedBuildingIds.length}</div>
-      </div>
-      <div class="meta">
-        <div>المرجع: ${escapeHtml(report.referenceCode)}</div>
-        <div>الإصدار: ${escapeHtml(formatEnDateTime(report.generatedAtIso))}</div>
-      </div>
-    </div>`);
-  }
-
-  if (sections.executiveKpis) {
-    const k = report.kpis;
-    parts.push(`<div class="section">
-      <h2>الملخص التنفيذي ومؤشرات الأداء</h2>
-      <div class="kpis">
-        <div class="kpi"><div class="lbl">المرافق المطابقة</div><div class="val">${k.totalMatchedFixtures}</div></div>
-        <div class="kpi"><div class="lbl">نسبة السلامة</div><div class="val">${
-          k.overallHealthScore !== null ? `${k.overallHealthScore}%` : 'غير متوفر'
-        }</div></div>
-        <div class="kpi"><div class="lbl">معطل / خارج الخدمة</div><div class="val">${k.brokenCount}</div></div>
-        <div class="kpi"><div class="lbl">يحتاج صيانة / نظافة</div><div class="val">${k.needsMaintenanceCount}</div></div>
-        <div class="kpi"><div class="lbl">فحوصات الفترة</div><div class="val">${k.periodInspectionsCount}</div></div>
-        <div class="kpi"><div class="lbl">مسجل في ماكسمو</div><div class="val">${k.periodMaximoRegisteredCount}</div></div>
-        <div class="kpi"><div class="lbl">مغلق من الصيانة</div><div class="val">${k.periodMaintenanceClosedCount}</div></div>
-        <div class="kpi"><div class="lbl">نسبة التغطية والمسح</div><div class="val">${k.scanCoveragePct}%</div></div>
-      </div>
-    </div>`);
-  }
-
-  if (sections.buildingsPerformance) {
-    parts.push(`<div class="section">
-      <h2>أداء جميع المباني المشمولة (${report.buildingRows.length} مبنى)</h2>
-      <table>
-        <thead><tr>
-          <th>المبنى</th><th>نسبة المسح</th><th>السلامة</th><th>إجمالي الأعطال</th><th>معطل</th><th>يحتاج صيانة</th><th>فحوصات الفترة</th><th>منجز</th><th>بانتظار الرائد</th><th>متأخر</th>
-        </tr></thead>
-        <tbody>
-          ${report.buildingRows
-            .map(
-              (b) => `<tr>
-                <td>${escapeHtml(b.nameAr)} (${escapeHtml(b.buildingId)})</td>
-                <td>${b.scanPct}% (${b.scannedFacilities}/${b.requiredFacilities})</td>
-                <td>${b.healthScore !== null ? `${b.healthScore}%` : '-'}</td>
-                <td>${b.activeIssues}</td>
-                <td>${b.brokenCount}</td>
-                <td>${b.needsMaintenanceCount}</td>
-                <td>${b.periodInspections}</td>
-                <td>${b.periodClosed}</td>
-                <td>${b.pendingApproval}</td>
-                <td>${b.overdueCount}</td>
-              </tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>
-    </div>`);
-  }
-
-  if (sections.defectsAnalytics) {
-    parts.push(`<div class="section">
-      <h2>تحليل الأعطال حسب القسم الفني</h2>
-      <table>
-        <thead><tr><th>القسم</th><th>إجمالي الأعطال</th><th>معطل</th><th>يحتاج صيانة</th><th>مفتوح</th><th>مغلق</th><th>النسبة</th></tr></thead>
-        <tbody>
-          ${report.departmentBreakdown
-            .map(
-              (d) => `<tr><td>${escapeHtml(d.nameAr)}</td><td>${d.totalCount}</td><td>${d.brokenCount}</td><td>${d.needsMaintenanceCount}</td><td>${d.openTicketsCount}</td><td>${d.closedCount}</td><td>${d.sharePct}%</td></tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>
-    </div>`);
-  }
-
-  if (sections.maintenanceSla) {
-    const s = report.slaSummary;
-    parts.push(`<div class="section">
-      <h2>مؤشرات الصيانة وماكسمو واتفاقية مستوى الخدمة (SLA)</h2>
-      <div class="kpis">
-        <div class="kpi"><div class="lbl">متوسط وقت التسجيل بماكسمو</div><div class="val">${
-          s.avgTimeToMaximoHours !== null ? `${s.avgTimeToMaximoHours} س` : '-'
-        }</div></div>
-        <div class="kpi"><div class="lbl">متوسط وقت الإغلاق</div><div class="val">${
-          s.avgTimeToClosureHours !== null ? `${s.avgTimeToClosureHours} س` : '-'
-        }</div></div>
-        <div class="kpi"><div class="lbl">متوسط تقييم الخدمة</div><div class="val">${
-          s.avgServiceRating !== null ? `${s.avgServiceRating} / 5` : '-'
-        }</div></div>
-        <div class="kpi"><div class="lbl">المتأخرة (&ge; ${s.overdueThresholdDays} أيام)</div><div class="val">${
-      s.overdueItems.length
-    }</div></div>
-      </div>
-    </div>`);
-  }
-
-  if (sections.leadersPerformance) {
-    parts.push(`<div class="section">
-      <h2>أداء والتزام رواد المباني (${report.leaderRows.length})</h2>
-      <table>
-        <thead><tr><th>المبنى</th><th>الرائد</th><th>إنجاز المسح</th><th>فحوصات الفترة</th><th>الاعتمادات</th><th>بانتظار الاعتماد</th><th>التوثيق بالصور</th></tr></thead>
-        <tbody>
-          ${report.leaderRows
-            .map(
-              (l) => `<tr><td>${escapeHtml(l.buildingNameAr)} (${escapeHtml(l.buildingId)})</td><td>${escapeHtml(l.leaderName)}</td><td>${l.scanPct}%</td><td>${l.periodInspections}</td><td>${l.periodVerifiedClosures}</td><td>${l.pendingApprovalCount}</td><td>${l.photoDocumentationPct}%</td></tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>
-    </div>`);
-  }
-
-  if (sections.fullDetailsTable) {
-    parts.push(`<div class="section">
-      <h2>الجدول التفصيلي الكامل لجميع المرافق والبلاغات (${report.detailItems.length})</h2>
-      <table>
-        <thead><tr><th>المعرف</th><th>الموقع</th><th>المرفق</th><th>الحالة</th><th>الأعطال</th><th>القسم</th><th>التذكرة</th><th>ماكسمو</th><th>آخر تحديث</th></tr></thead>
-        <tbody>
-          ${report.detailItems
-            .map(
-              (item) => `<tr>
-                <td style="font-family:monospace">${escapeHtml(item.id)}</td>
-                <td>${escapeHtml(item.buildingId)} • ${escapeHtml(item.zoneNameAr)} • دور ${item.floor}</td>
-                <td>${escapeHtml(item.fixtureNameAr)}</td>
-                <td>${escapeHtml(item.statusLabelAr)}</td>
-                <td>${escapeHtml(item.defectLabelsAr.join('، ') || '-')}</td>
-                <td>${escapeHtml(item.departmentNameAr)}</td>
-                <td>${escapeHtml(item.ticketStatusLabelAr)}</td>
-                <td style="font-family:monospace">${escapeHtml(item.maximoNumber || '-')}</td>
-                <td style="font-family:monospace">${escapeHtml(formatEnDate(item.updatedAt))}</td>
-              </tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>
-    </div>`);
-  }
-
-  if (sections.photographicEvidence && report.photoEvidenceItems.length > 0) {
-    parts.push(`<div class="section">
-      <h2>ملحق التوثيق المصور الكامل بدون اقتطاع (${report.photoEvidenceItems.length} مرفقاً)</h2>
-      <div class="photos-grid">
-        ${report.photoEvidenceItems
-          .map((item) => {
-            const imgs = extractVaultPhotosForReport(item, mediaMap[item.id], config.photoMode);
-            return `<div class="photo-card">
-              ${
-                imgs.length > 0
-                  ? `<div class="photo-imgs">${imgs
-                      .map(
-                        (im) =>
-                          `<div><img src="${im.url}" alt="${escapeHtml(item.id)}" /><div class="img-cap">${escapeHtml(im.label)}</div></div>`
-                      )
-                      .join('')}</div>`
-                  : `<div style="font-size:11px;color:#64748b;padding:12px 0">لا توجد صور محملة لهذا السجل</div>`
-              }
-              <div style="font-family:monospace;font-weight:bold;font-size:11px;color:#1e40af">${escapeHtml(
-                item.id
-              )}</div>
-              <div style="font-size:11px;font-weight:bold">${escapeHtml(item.buildingId)} • ${escapeHtml(
-              item.zoneNameAr
-            )} • دور ${item.floor} — ${escapeHtml(item.fixtureNameAr)}</div>
-              <div style="font-size:10px;color:#475569">${escapeHtml(item.statusLabelAr)} | ${escapeHtml(
-              item.defectLabelsAr.join('، ') || '-'
-            )}${item.maximoNumber ? ` | ماكسمو: ${escapeHtml(item.maximoNumber)}` : ''}</div>
-            </div>`;
-          })
-          .join('')}
-      </div>
-    </div>`);
-  }
-
-  if (sections.fieldNotesLog && report.fieldNotes.length > 0) {
-    parts.push(`<div class="section">
-      <h2>سجل الملاحظات الميدانية وأسباب الرفض (${report.fieldNotes.length})</h2>
-      ${report.fieldNotes
-        .map(
-          (n) => `<div class="note">
-            <strong>${escapeHtml(n.kindAr)}</strong> — <span style="font-family:monospace">${escapeHtml(
-            n.fixtureId
-          )}</span> (${escapeHtml(n.locationAr)}) • ${escapeHtml(formatEnDateTime(n.timestamp))}
-            <div style="margin-top:4px">${escapeHtml(n.text)}</div>
-          </div>`
-        )
-        .join('')}
-    </div>`);
-  }
-
-  if (sections.recommendationsAndSignoff) {
-    parts.push(`<div class="section">
-      <h2>التوصيات والاعتماد الرسمي</h2>
-      <ol style="font-size:12px;padding-right:18px">
-        ${report.recommendations.map((r) => `<li>${escapeHtml(r)}</li>`).join('')}
-      </ol>
-      ${
-        config.customAdminNotes.trim()
-          ? `<div class="note"><strong>ملاحظات وتوجيهات إضافية من الإدارة:</strong><div>${escapeHtml(
-              config.customAdminNotes.trim()
-            )}</div></div>`
-          : ''
-      }
-      <div class="sign">
-        <div><strong>ممثل رواد المباني / الجودة</strong><div style="color:#64748b;font-size:10px">الاعتماد الميداني</div></div>
-        <div><strong>إدارة الإسكان والتشغيل</strong><div style="color:#64748b;font-size:10px">الاطلاع والتنفيذ</div></div>
-      </div>
-    </div>`);
-  }
-
-  parts.push('</div></body></html>');
-  return parts.join('\n');
+  return buildInstitutionalReportDocument(report, config, mediaMap, {
+    logoDataUrl,
+    isScreenPreview: false,
+  });
 }

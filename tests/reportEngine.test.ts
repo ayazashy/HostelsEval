@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   BuildingInfo,
   FacilityMediaVaultDoc,
@@ -14,6 +16,11 @@ import {
   extractVaultPhotosForReport,
   resolveDateWindow,
 } from '../src/utils/reportEngine.ts';
+import {
+  buildInstitutionalReportDocument,
+  formatArabicDays,
+  formatArabicHours,
+} from '../src/utils/reportDocumentBuilder.ts';
 
 function makeBuilding(num: number): BuildingInfo {
   const id = `B${String(num).padStart(2, '0')}`;
@@ -283,4 +290,88 @@ test('canRoleOpenOfficialReports always permits admin and enforces role whitelis
   assert.equal(canRoleOpenOfficialReports(scopedFlags, 'building_leader'), false);
   assert.equal(canRoleOpenOfficialReports(scopedFlags, 'cleaning'), false);
   assert.equal(canRoleOpenOfficialReports(scopedFlags, 'public'), false);
+});
+
+test('Institutional A4 report has Cover Page, TOC, page breaks per section, SVG charts, and ZERO informal jargon', () => {
+  const b1 = makeBuilding(1);
+  const b2 = makeBuilding(2);
+  const ev1 = makeEval(1, 1, {
+    categoryCode: 'COR',
+    fixtureTypeCode: 'ELV',
+    defects: ['hvac_elv_stopped'],
+    status: 'broken',
+    notes: 'توقف المصعد الشرقي',
+  });
+  const ev2 = makeEval(2, 1, {
+    categoryCode: 'BTH',
+    fixtureTypeCode: 'WHT',
+    defects: ['elc_heater_fault'],
+    status: 'needs_maintenance',
+  });
+
+  const config = createDefaultReportConfig();
+  config.periodPreset = 'all';
+  config.statuses = [];
+  config.photoMode = 'all_before_after';
+  config.sections = {
+    coverAndHeader: true,
+    executiveKpis: true,
+    buildingsPerformance: true,
+    defectsAnalytics: true,
+    maintenanceSla: true,
+    leadersPerformance: true,
+    fullDetailsTable: true,
+    photographicEvidence: true,
+    fieldNotesLog: true,
+    recommendationsAndSignoff: true,
+  };
+
+  const report = buildComprehensiveReport({
+    buildings: [b1, b2],
+    evaluations: [ev1, ev2],
+    config,
+  });
+
+  const html = buildInstitutionalReportDocument(report, config, {});
+  // Cover page + Table of Contents
+  assert.ok(html.includes('class="cover-page"'));
+  assert.ok(html.includes('فهرس محتويات التقرير'));
+  assert.ok(html.includes('page-break-after: always'));
+  // Explicit page breaks between major sections
+  assert.ok(html.includes('class="report-section page-break"'));
+  assert.ok(html.includes('page-break-before: always'));
+  // Vector SVG charts included
+  assert.ok(html.includes('<svg '));
+  // Formal Approval / Signoff table included
+  assert.ok(html.includes('class="signoff-grid"'));
+  // ZERO informal/developer jargon inside the official document
+  for (const forbidden of ['بدون اختصار', 'بدون اقتطاع', 'غير مقتطع', 'عينة', 'SLA']) {
+    assert.equal(
+      html.includes(forbidden),
+      false,
+      `Found unprofessional/informal text '${forbidden}' inside official report document`
+    );
+  }
+  // Word export includes MSO namespaces
+  const wordHtml = buildInstitutionalReportDocument(report, config, {}, { forWordExport: true });
+  assert.ok(wordHtml.includes('xmlns:w="urn:schemas-microsoft-com:office:word"'));
+
+  // Proper Arabic grammar formatting
+  assert.equal(formatArabicDays(0), 'أقل من يوم');
+  assert.equal(formatArabicDays(1), 'يوم واحد');
+  assert.equal(formatArabicDays(2), 'يومان');
+  assert.equal(formatArabicDays(5), '5 أيام');
+  assert.equal(formatArabicDays(14), '14 يوماً');
+  assert.equal(formatArabicHours(1), 'ساعة واحدة');
+  assert.equal(formatArabicHours(2), 'ساعتان');
+  assert.equal(formatArabicHours(6), '6 ساعات');
+  assert.equal(formatArabicHours(15), '15 ساعة');
+
+  // OfficialReportModal MUST NOT call main-window window.print() (must use isolated iframe print engine)
+  const modalSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/Reports/OfficialReportModal.tsx'),
+    'utf8'
+  );
+  assert.equal(modalSrc.includes('window.print()'), false);
+  assert.ok(modalSrc.includes('printIsolatedReportDocument'));
 });
