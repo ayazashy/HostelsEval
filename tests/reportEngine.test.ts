@@ -349,6 +349,7 @@ test('Institutional A4 report has Cover Page, TOC, page breaks per section, SVG 
   assert.ok(html.includes('class="signoff-grid"'));
   // ZERO informal/developer jargon or wrong institutional claims inside the official document
   assert.ok(html.includes('لجنة الابتكار والتطوير التقني'));
+  assert.ok(html.includes('منصة متابعة وتقييم مرافق الإسكان الطلابي'));
   for (const forbidden of [
     'بدون اختصار',
     'بدون اقتطاع',
@@ -358,6 +359,8 @@ test('Institutional A4 report has Cover Page, TOC, page breaks per section, SVG 
     'عمادة شؤون الطلاب',
     'مدير إدارة الإسكان الطلابي',
     'إدارة الإسكان الطلابي',
+    'مبادرة طلابية',
+    'بجهود طلابية',
   ]) {
     assert.equal(
       html.includes(forbidden),

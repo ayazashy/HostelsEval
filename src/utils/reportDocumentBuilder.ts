@@ -240,7 +240,7 @@ function renderDepartmentBarChart(report: ComprehensiveReportData): string {
 function renderRunningPageHeader(report: ComprehensiveReportData, config: ReportConfig): string {
   return `
   <div class="running-header">
-    <div class="rh-right">لجنة الابتكار والتطوير التقني • منصة متابعة مرافق الإسكان الطلابي</div>
+    <div class="rh-right">منصة متابعة وتقييم مرافق الإسكان الطلابي • لجنة الابتكار والتطوير التقني</div>
     <div class="rh-left">${escapeHtml(config.customTitle)} &nbsp;|&nbsp; ${escapeHtml(
       report.referenceCode
     )}</div>
@@ -893,12 +893,11 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       <div>
         <div class="cover-top-bar">
           <div class="cover-org">
-            <span class="cover-org-kicker">مبادرة طلابية تقنية — الإسكان الطلابي</span>
-            <span class="cover-org-main">لجنة الابتكار والتطوير التقني</span>
-            <span class="cover-org-sub">منصة المتابعة والتقييم الميداني لمرافق الإسكان الطلابي</span>
+            <span class="cover-org-main">منصة متابعة وتقييم مرافق الإسكان الطلابي</span>
+            <span class="cover-org-sub">لجنة الابتكار والتطوير التقني</span>
           </div>
           <div class="cover-logo-box">
-            <img src="${logoSrc}" alt="شعار منصة متابعة مرافق الإسكان الطلابي" />
+            <img src="${logoSrc}" alt="شعار منصة متابعة وتقييم مرافق الإسكان الطلابي" />
           </div>
         </div>
 
@@ -953,7 +952,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       </div>
 
       <div class="cover-footer">
-        <span>إعداد وتطوير: لجنة الابتكار والتطوير التقني — مبادرة طلابية لخدمة الإسكان الطلابي</span>
+        <span>إعداد وتطوير: لجنة الابتكار والتطوير التقني — منصة متابعة وتقييم مرافق الإسكان الطلابي</span>
         <span class="mono">${escapeHtml(report.referenceCode)} • ${escapeHtml(
       formatDocDate(report.generatedAtIso)
     )}</span>
@@ -1634,7 +1633,7 @@ ${baseHref ? `<link rel="stylesheet" href="./fonts/fonts.css" />` : ''}
       </table>
 
       <div style="margin-top:16px;padding-top:10px;border-top:1px solid #e2e8f0;text-align:center;font-size:10.5px;color:#64748b;">
-        تم تصميم وتطوير هذه المنصة وإصدار هذا التقرير بجهود طلابية من <strong style="color:#0f294a;">لجنة الابتكار والتطوير التقني</strong>.
+        تطوير وتشغيل: <strong style="color:#0f294a;">لجنة الابتكار والتطوير التقني</strong> — منصة متابعة وتقييم مرافق الإسكان الطلابي
       </div>
     </section>`);
   }

@@ -106,16 +106,16 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <img
               src="./housing-logo.png"
-              alt="شعار مبادرة الإسكان الطلابي"
+              alt="شعار منصة متابعة وتقييم مرافق الإسكان الطلابي"
               className="housing-brand-logo-nav shrink-0"
               style={{ height: '30px', width: 'auto', maxWidth: '105px', objectFit: 'contain' }}
             />
             <div className="min-w-0">
               <h1 className="text-[11px] sm:text-sm md:text-base font-bold text-slate-900 tracking-tight leading-snug">
-                متابعة وصيانة مرافق الإسكان
+                منصة متابعة وتقييم مرافق الإسكان الطلابي
               </h1>
               <p className="text-[10px] text-slate-500 hidden sm:block leading-snug">
-                تطوير لجنة الابتكار والتطوير التقني • الإسكان الطلابي
+                تطوير: لجنة الابتكار والتطوير التقني
               </p>
             </div>
           </div>
